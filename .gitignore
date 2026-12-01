@@ -1,0 +1,18 @@
+# local test screenshots and scratch files
+app/_*
+
+# dependencies and build output
+node_modules/
+dist/
+target/
+gen/
+
+# logs and local editor state
+*.log
+*.local
+.env
+.env.*
+
+# OS
+.DS_Store
+Thumbs.db
