@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef } from 'react'
-import type { CSSProperties, MouseEvent as ReactMouseEvent } from 'react'
+import type { CSSProperties } from 'react'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
@@ -25,7 +25,6 @@ type Props = {
   onChange: () => void
   onSelection: (info: SelectionInfo) => void
   onFocusChange: (focused: boolean) => void
-  onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void
 }
 
 const extensions = [
@@ -55,7 +54,6 @@ export function Editor({
   onChange,
   onSelection,
   onFocusChange,
-  onContextMenu,
 }: Props) {
   const editorRef = useRef<TiptapEditor | null>(null)
   const scrollRef = useRef<HTMLDivElement>(null)
@@ -393,7 +391,6 @@ export function Editor({
       ref={scrollRef}
       className="editor-scroll"
       style={{ '--editor-zoom': zoom } as CSSProperties}
-      onContextMenu={onContextMenu}
     >
       <div className="editor-page">
         <EditorContent editor={editor} />

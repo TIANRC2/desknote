@@ -250,57 +250,19 @@ input {
   }
 }
 
-/* context menu */
-.context-menu {
-  position: fixed;
-  z-index: 200;
-  min-width: 186px;
-  padding: 5px;
-  background: #fff;
-  border: 1px solid #dcdce1;
-  border-radius: 9px;
-  box-shadow: 0 14px 36px -12px rgba(0, 0, 0, 0.32), 0 2px 6px rgba(0, 0, 0, 0.06);
-}
-
-.ctx-item {
+/* the context menu's area: glisse's ContextMenu wraps the editor and fills the space */
+.editor-area {
+  flex: 1;
+  min-height: 0;
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 28px;
-  width: 100%;
-  height: 30px;
-  padding: 0 9px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink);
-  font-size: 12.5px;
-  text-align: left;
-  cursor: default;
+  flex-direction: column;
 }
 
-.ctx-item:hover:not(:disabled) {
-  background: var(--accent);
-  color: #fff;
-}
-
-.ctx-item:hover:not(:disabled) span {
-  color: rgba(255, 255, 255, 0.7);
-}
-
-.ctx-item:disabled {
-  color: #b9b9bf;
-}
-
-.ctx-item span {
+/* a shortcut hint, pushed to the menu row's far end */
+.ctx-hint {
+  margin-left: auto;
   font-size: 11px;
-  color: #a3a3a9;
-}
-
-.ctx-sep {
-  height: 1px;
-  margin: 5px 4px;
-  background: #ededf0;
+  color: var(--lg-muted);
 }
 
 /* search, morphed out of its toolbar button as glisse's Menu does */
@@ -433,10 +395,6 @@ input {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
-}
-
-.context-menu :focus-visible {
-  outline-offset: -2px;
 }
 
 @media (prefers-reduced-motion: reduce) {

@@ -1,6 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import type { MouseEvent as ReactMouseEvent } from 'react'
-import { Button, Glass, SearchField, Toolbar, ToolbarTitle } from 'glisse'
+import { Button, ContextMenu, Glass, SearchField, Toolbar, ToolbarTitle } from 'glisse'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
 import type { SelectionInfo } from './editor-utils'
@@ -41,7 +40,6 @@ function Notepad() {
   const [selection, setSelection] = useState<SelectionInfo>({ text: false, chars: 0, images: 0 })
   const [editorFocused, setEditorFocused] = useState(true)
   const [zoom, setZoom] = useState(1)
-  const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [findOpen, setFindOpen] = useState(false)
   const [findLeaving, setFindLeaving] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -169,27 +167,6 @@ function Notepad() {
         .filter(Boolean)
         .join(' · ')}`
     : ''
-
-  const openMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
-    event.preventDefault()
-    setMenu({ x: event.clientX, y: event.clientY })
-  }, [])
-
-  useEffect(() => {
-    if (!menu) return
-    const close = () => setMenu(null)
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') setMenu(null)
-    }
-    document.addEventListener('click', close)
-    document.addEventListener('keydown', onKey)
-    document.addEventListener('scroll', close, true)
-    return () => {
-      document.removeEventListener('click', close)
-      document.removeEventListener('keydown', onKey)
-      document.removeEventListener('scroll', close, true)
-    }
-  }, [menu])
 
   useEffect(() => {
     if (!findOpen) return
@@ -410,55 +387,43 @@ function Notepad() {
         </div>
       </div>
 
-      <Editor
-        zoom={zoom}
-        onReady={handleReady}
-        onChange={handleChange}
-        onSelection={handleSelection}
-        onFocusChange={setEditorFocused}
-        onContextMenu={openMenu}
-      />
+      <ContextMenu
+        className="editor-area"
+        aria-label="便笺菜单"
+        items={[
+          {
+            label: (
+              <>
+                复制<span className="ctx-hint">Ctrl+C</span>
+              </>
+            ),
+            disabled: !selection.text && !selection.images,
+            onSelect: copyNow,
+          },
+          'separator',
+          {
+            label: (
+              <>
+                全选<span className="ctx-hint">Ctrl+A</span>
+              </>
+            ),
+            onSelect: selectAll,
+          },
+        ]}
+      >
+        <Editor
+          zoom={zoom}
+          onReady={handleReady}
+          onChange={handleChange}
+          onSelection={handleSelection}
+          onFocusChange={setEditorFocused}
+        />
+      </ContextMenu>
 
       {hasSelection && (
         <Glass variant="regular" className="selection-pill">
           {selectionLabel}
         </Glass>
-      )}
-
-      {menu && (
-        <div
-          className="context-menu"
-          role="menu"
-          style={{
-            left: Math.min(menu.x, window.innerWidth - 200),
-            top: Math.min(menu.y, window.innerHeight - 92),
-          }}
-        >
-          <button
-            className="ctx-item"
-            type="button"
-            role="menuitem"
-            disabled={!selection.text && !selection.images}
-            onClick={() => {
-              setMenu(null)
-              copyNow()
-            }}
-          >
-            复制<span>Ctrl+C</span>
-          </button>
-          <div className="ctx-sep" />
-          <button
-            className="ctx-item"
-            type="button"
-            role="menuitem"
-            onClick={() => {
-              setMenu(null)
-              selectAll()
-            }}
-          >
-            全选<span>Ctrl+A</span>
-          </button>
-        </div>
       )}
     </div>
   )
