@@ -1,6 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
+import { Button, Glass } from 'glisse'
 import type { Editor as TiptapEditor } from '@tiptap/core'
+import { TuningPanel } from './GlassTuningPanel'
+import { deskStyle, glassStyle, useGlassTuning } from './glass-tuning'
 import { Editor } from './Editor'
 import type { SelectionInfo } from './editor-utils'
 import { copySelection } from './clipboard'
@@ -34,7 +37,6 @@ export default function App() {
 
 function Notepad({ initial }: { initial: Initial }) {
   const [title, setTitle] = useState(initial.title)
-  const [saved, setSaved] = useState(true)
   const [imageCount, setImageCount] = useState(0)
   const [selection, setSelection] = useState<SelectionInfo>({ text: false, images: 0 })
   const [zoom, setZoom] = useState(1)
@@ -44,6 +46,10 @@ function Notepad({ initial }: { initial: Initial }) {
   const [findQuery, setFindQuery] = useState('')
   const [findList, setFindList] = useState<SearchMatch[]>([])
   const [findIndex, setFindIndex] = useState(0)
+  const [debugOpen, setDebugOpen] = useState(false)
+  const { tuning, setTuning, reset } = useGlassTuning()
+  const glass = glassStyle(tuning)
+  const glassKey = [tuning.bend, tuning.dispersion, tuning.rimShine, tuning.blur, tuning.edge].join('-')
 
   const editorRef = useRef<TiptapEditor | null>(null)
   const titleRef = useRef(title)
@@ -60,14 +66,12 @@ function Notepad({ initial }: { initial: Initial }) {
     }
     try {
       await saveNote(note)
-      setSaved(true)
     } catch (error) {
       console.error('save failed', error)
     }
   }, [])
 
   const scheduleSave = useCallback(() => {
-    setSaved(false)
     window.clearTimeout(saveTimer.current)
     saveTimer.current = window.setTimeout(() => void save(), 500)
   }, [save])
@@ -246,9 +250,7 @@ function Notepad({ initial }: { initial: Initial }) {
       : '已选中文字'
     : selection.images
       ? `已选中 ${selection.images} 张图片`
-      : saved
-        ? '已保存'
-        : '保存中…'
+      : ''
 
   const copyNow = () => {
     if (editorRef.current) {
@@ -261,50 +263,91 @@ function Notepad({ initial }: { initial: Initial }) {
   }
 
   return (
-    <div className="app">
+    <div className="app" style={deskStyle(tuning)}>
       <header className="titlebar">
-        <span className="doc-icon" aria-hidden="true">
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M4 1.8h4.6L12.2 5.4v8.8H4z" />
-            <path d="M8.5 1.9v3.6h3.6" />
-          </svg>
-        </span>
-        <input
-          className="title-input"
-          value={title}
-          onChange={event => {
-            setTitle(event.target.value)
-            scheduleSave()
-          }}
-          onBlur={flushSave}
-          onKeyDown={event => {
-            if (event.key === 'Enter') event.currentTarget.blur()
-          }}
-          placeholder="无标题便笺"
-          aria-label="便笺标题"
-          spellCheck={false}
-        />
+        <Glass key={`title-${glassKey}`} variant="regular" className="title-glass" style={glass}>
+          <span className="doc-icon" aria-hidden="true">
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M4 1.8h4.6L12.2 5.4v8.8H4z" />
+              <path d="M8.5 1.9v3.6h3.6" />
+            </svg>
+          </span>
+          <input
+            className="title-input"
+            value={title}
+            onChange={event => {
+              setTitle(event.target.value)
+              scheduleSave()
+            }}
+            onBlur={flushSave}
+            onKeyDown={event => {
+              if (event.key === 'Enter') event.currentTarget.blur()
+            }}
+            placeholder="无标题便笺"
+            aria-label="便笺标题"
+            spellCheck={false}
+          />
+        </Glass>
         <span className="grow" />
 
-        <button
-          className="icon-btn"
-          type="button"
+        <Button
+          key={`wrap-${glassKey}`}
+          size="md"
+          style={{ ...glass, color: wrap ? 'var(--accent)' : undefined }}
           aria-pressed={wrap}
           aria-label="自动换行"
           title="自动换行"
           onClick={() => setWrap(value => !value)}
-        >
-          <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-            <path d="M2.2 4h11.6M2.2 8h8.2a2.6 2.6 0 1 1 0 5.2H8" />
-            <path d="M9.7 11.4 8.2 13.2l1.5 1.6" />
-          </svg>
-        </button>
-
-        <div className="zoom" role="group" aria-label="缩放">
-          <button type="button" aria-label="缩小" onClick={() => setZoom(value => clampZoom(value - 0.1))}>−</button>
-          <span>{Math.round(zoom * 100)}%</span>
-          <button type="button" aria-label="放大" onClick={() => setZoom(value => clampZoom(value + 0.1))}>+</button>
-        </div>
+          icon={
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.2 4h11.6M2.2 8h8.2a2.6 2.6 0 1 1 0 5.2H8" />
+              <path d="M9.7 11.4 8.2 13.2l1.5 1.6" />
+            </svg>
+          }
+        />
+        <Button
+          key={`minus-${glassKey}`}
+          size="md"
+          style={glass}
+          aria-label="缩小"
+          title="缩小 (Ctrl+-)"
+          onClick={() => setZoom(value => clampZoom(value - 0.1))}
+          icon={
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+              <path d="M3.5 8h9" />
+            </svg>
+          }
+        />
+        <Button
+          key={`plus-${glassKey}`}
+          size="md"
+          style={glass}
+          aria-label="放大"
+          title="放大 (Ctrl++)"
+          onClick={() => setZoom(value => clampZoom(value + 0.1))}
+          icon={
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+              <path d="M3.5 8h9M8 3.5v9" />
+            </svg>
+          }
+        />
+        <Button
+          key={`tune-${glassKey}`}
+          size="md"
+          style={glass}
+          aria-label="玻璃效果调试"
+          title="玻璃效果调试"
+          aria-expanded={debugOpen}
+          onClick={() => setDebugOpen(value => !value)}
+          icon={
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
+              <path d="M2.5 4.5h3M9.5 4.5h4M2.5 8h6M12.5 8h1M2.5 11.5h1.5M7 11.5h6.5" />
+              <circle cx="7.5" cy="4.5" r="1.6" />
+              <circle cx="10.5" cy="8" r="1.6" />
+              <circle cx="5" cy="11.5" r="1.6" />
+            </svg>
+          }
+        />
       </header>
 
       <Editor
@@ -318,9 +361,20 @@ function Notepad({ initial }: { initial: Initial }) {
       />
 
       <footer className="statusbar">
-        <span>{status}</span>
-        <span>{imageCount} 张图片</span>
+        <span className="status-text">{status}</span>
+        <Glass key={`count-${glassKey}`} variant="regular" className="status-glass" style={glass}>
+          {imageCount} 张图片
+        </Glass>
       </footer>
+
+      {debugOpen && (
+        <TuningPanel
+          tuning={tuning}
+          onChange={patch => setTuning(value => ({ ...value, ...patch }))}
+          onReset={reset}
+          onClose={() => setDebugOpen(false)}
+        />
+      )}
 
       {findOpen && (
         <div className="find-bar" role="search">
