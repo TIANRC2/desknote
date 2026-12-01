@@ -6,6 +6,18 @@
   --hair: #e8e8eb;
   --editor-zoom: 1;
   color-scheme: light;
+
+  /* glass, as tuned on glisse's playground; size stays the control's own */
+  --lg-glass-bend: 1.85;
+  --lg-glass-dispersion: 2.3;
+  --lg-glass-depth: 0.35;
+  --lg-glass-zoom: 1.39;
+  --lg-blur: 0.5px;
+}
+
+/* the regular variant names a frosty 16px of its own */
+.app .lg-glass[data-variant='regular'] {
+  --lg-blur: 0.5px;
 }
 
 * {
@@ -37,115 +49,62 @@ input {
 
 .app {
   position: relative;
-  isolation: isolate;
   height: 100%;
   display: flex;
   flex-direction: column;
-  background: #efe8e1;
+  background: #fff;
 }
 
-/* desk: a soft lit surface for the glass to bend */
-.app::before {
-  content: "";
+/* buttons float over the page, not on a bar of their own */
+.topbar {
   position: absolute;
-  inset: 0;
-  z-index: -1;
-  background-image:
-    url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='140' height='140'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.9' numOctaves='2' stitchTiles='stitch'/%3E%3C/filter%3E%3Crect width='140' height='140' filter='url(%23n)' opacity='.045'/%3E%3C/svg%3E"),
-    radial-gradient(90% 60% at 6% -8%, #ffd6bd 0%, transparent 62%),
-    radial-gradient(70% 62% at 104% 4%, #cbdafd 0%, transparent 64%),
-    radial-gradient(90% 70% at 58% 112%, #e2ceff 0%, transparent 66%),
-    linear-gradient(160deg, #f4ece2, #e9e4e1 52%, #ece6ef);
-  filter: hue-rotate(var(--desk-hue, 0deg)) saturate(var(--desk-sat, 1)) brightness(var(--desk-bright, 1));
-  transition: filter 0.15s ease;
-}
-
-/* title bar */
-.titlebar {
-  flex: 0 0 56px;
-  height: 56px;
+  top: 0;
+  left: 0;
+  right: 0;
+  z-index: 30;
   display: flex;
   align-items: center;
-  gap: 8px;
-  padding: 0 16px;
+  gap: 10px;
+  padding: 14px 16px;
+  pointer-events: none;
   user-select: none;
 }
 
-.title-glass {
-  flex: 0 1 380px;
-  min-width: 120px;
-  height: 34px;
+.top-toolbar {
+  flex: 1;
+  min-width: 0;
+  pointer-events: none;
+}
+
+.top-toolbar .lg-toolbar-group,
+.top-toolbar .lg-toolbar-slot {
+  pointer-events: auto;
+}
+
+/* the title takes the controls' height so every box on the row lines up */
+.top-toolbar .lg-toolbar-slot:has(> .lg-toolbar-title) {
+  height: 36px;
+}
+
+.top-toolbar .lg-toolbar-title {
+  justify-content: center;
+}
+
+.zoom-cluster {
+  flex: none;
   display: flex;
   align-items: center;
   gap: 6px;
-  padding: 0 6px 0 10px;
-  border-radius: 17px;
-}
-
-.title-glass:focus-within {
-  outline: 2px solid rgba(11, 99, 246, 0.7);
-  outline-offset: 2px;
-}
-
-.doc-icon {
-  flex: none;
-  display: grid;
-  place-items: center;
-  color: #7d7d84;
-}
-
-.title-input {
-  flex: 1;
-  min-width: 0;
-  padding: 2px 4px;
-  border: 0;
-  background: transparent;
-  color: #2b2b2e;
-  font-size: 13px;
-  font-weight: 500;
-  letter-spacing: -0.005em;
-  outline: none;
-  text-overflow: ellipsis;
-}
-
-.title-input:focus-visible {
-  outline: none;
-}
-
-.title-input::placeholder {
-  color: #8f8f96;
-}
-
-.title-name {
-  display: block;
-  overflow: hidden;
-  white-space: nowrap;
-  text-overflow: ellipsis;
-  line-height: 1.3;
-  cursor: default;
-}
-
-.title-name.is-new {
-  color: #8f8f96;
-}
-
-.grow {
-  flex: 1;
+  pointer-events: auto;
 }
 
 /* editor */
 .editor-scroll {
   flex: 1;
   min-height: 0;
-  margin: 0 16px 8px;
+  margin: 0;
   overflow: auto;
-  border-radius: 16px;
-  background: #fffefb;
-  box-shadow:
-    inset 0 1px 0 rgba(255, 255, 255, 0.9),
-    0 0 0 1px rgba(64, 45, 35, 0.06),
-    0 24px 60px -32px rgba(58, 40, 30, 0.5),
-    0 6px 18px -12px rgba(58, 40, 30, 0.28);
+  background: #fff;
   scrollbar-width: thin;
   scrollbar-color: rgba(0, 0, 0, 0.18) transparent;
 }
@@ -166,7 +125,7 @@ input {
   width: 100%;
   min-height: 100%;
   margin: 0;
-  padding: 32px 40px 40px;
+  padding: 68px 48px 64px;
   display: flex;
   flex-direction: column;
   font-size: calc(16px * var(--editor-zoom));
@@ -224,9 +183,6 @@ input {
   background: rgba(11, 99, 246, 0.22);
 }
 
-.editor-scroll.nowrap .ProseMirror p {
-  white-space: pre;
-}
 
 /* images: inline thumbnails */
 .ProseMirror .image-node {
@@ -268,128 +224,30 @@ input {
   pointer-events: none;
 }
 
-/* status bar */
-.statusbar {
-  flex: 0 0 42px;
-  height: 42px;
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 16px;
-  padding: 0 18px 8px;
-  color: rgba(64, 45, 35, 0.62);
-  font-size: 11.5px;
-  user-select: none;
-}
-
-.status-text {
-  min-width: 0;
-  white-space: nowrap;
-  overflow: hidden;
-  text-overflow: ellipsis;
-}
-
-.status-glass {
-  flex: none;
+/* what's selected, floating at the page's foot */
+.selection-pill {
+  position: absolute;
+  right: 16px;
+  bottom: 14px;
+  z-index: 20;
   display: inline-flex;
   align-items: center;
   height: 26px;
   padding: 0 11px;
   border-radius: 13px;
-  color: rgba(64, 45, 35, 0.72);
+  color: rgba(0, 0, 0, 0.6);
   font-size: 11.5px;
-  white-space: nowrap;
-}
-
-/* glass tuning panel */
-.tune-panel {
-  position: fixed;
-  top: 62px;
-  right: 16px;
-  z-index: 190;
-  width: 268px;
-  max-height: calc(100% - 112px);
-  overflow: auto;
-  padding: 12px 14px 14px;
-  border-radius: 14px;
-  background: rgba(252, 250, 247, 0.82);
-  -webkit-backdrop-filter: blur(18px) saturate(1.5);
-  backdrop-filter: blur(18px) saturate(1.5);
-  box-shadow:
-    inset 0 0 0 1px rgba(70, 50, 40, 0.08),
-    0 18px 50px -20px rgba(50, 35, 25, 0.4);
-  color: #2b2b2e;
-  font-size: 12px;
-}
-
-.tune-head {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  margin-bottom: 8px;
-}
-
-.tune-head strong {
-  font-size: 12.5px;
-  font-weight: 600;
-}
-
-.tune-close {
-  width: 24px;
-  height: 24px;
-  padding: 0;
-  border: 0;
-  border-radius: 7px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: 16px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.tune-close:hover {
-  background: rgba(0, 0, 0, 0.06);
-}
-
-.tune-row {
-  display: block;
-  margin: 9px 0;
-}
-
-.tune-label {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  color: #5d5d63;
-  font-size: 11.5px;
-}
-
-.tune-label em {
-  font-style: normal;
-  color: #8a8a90;
   font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+  pointer-events: none;
+  animation: pill-in 0.16s cubic-bezier(0.2, 0.8, 0.2, 1);
 }
 
-.tune-row input {
-  width: 100%;
-  margin: 4px 0 0;
-  accent-color: var(--accent);
-}
-
-.tune-reset {
-  width: 100%;
-  height: 28px;
-  margin-top: 4px;
-  border: 0;
-  border-radius: 8px;
-  background: rgba(0, 0, 0, 0.06);
-  color: var(--ink);
-  font-size: 12px;
-  cursor: pointer;
-}
-
-.tune-reset:hover {
-  background: rgba(0, 0, 0, 0.1);
+@keyframes pill-in {
+  from {
+    opacity: 0;
+    transform: translateY(4px) scale(0.96);
+  }
 }
 
 /* context menu */
@@ -445,71 +303,97 @@ input {
   background: #ededf0;
 }
 
-/* find bar */
+/* search, morphed out of its toolbar button as glisse's Menu does */
 .find-bar {
-  position: absolute;
-  top: 64px;
-  right: 26px;
-  z-index: 160;
   display: flex;
   align-items: center;
+  gap: 6px;
+  height: 36px;
+}
+
+.find-bar .find-close-btn {
+  --lg-control-size: 36px;
+  animation: find-content 0.24s ease-out 0.14s both;
+}
+
+.find-bar.is-leaving .find-close-btn {
+  animation: find-content-out 0.24s ease-out both;
+}
+
+.find-field {
+  flex: none;
+  width: 280px;
+  overflow: hidden;
+  animation: find-grow 0.4s cubic-bezier(0.2, 1.25, 0.25, 1);
+  transform-origin: right center;
+  /* the field is glass already; its focus ring would double the edge */
+  --lg-ring: transparent;
+}
+
+/* one magnifier, same spot and shade collapsed or open, so swapping the
+   toolbar button for the field doesn't read as a jump */
+.find-magnifier,
+.find-field .lg-input-icon {
+  display: grid;
+  place-items: center;
+  color: rgba(0, 0, 0, 0.55);
+  opacity: 1;
+}
+
+.find-field .lg-input-icon {
+  margin-left: -4px;
+}
+
+@keyframes find-grow {
+  from {
+    width: 36px;
+    border-radius: 18px;
+  }
+}
+
+.find-field.is-leaving {
+  animation: find-shrink 0.4s cubic-bezier(0.2, 1.25, 0.25, 1) forwards;
+  pointer-events: none;
+}
+
+@keyframes find-shrink {
+  to {
+    width: 36px;
+    border-radius: 18px;
+  }
+}
+
+.find-field .lg-input-trailing {
   gap: 2px;
-  height: 34px;
-  padding: 0 4px 0 10px;
-  background: #fff;
-  border: 1px solid #dcdce1;
-  border-radius: 8px;
-  box-shadow: 0 10px 28px -14px rgba(0, 0, 0, 0.3), 0 2px 6px rgba(0, 0, 0, 0.05);
+  margin-right: -6px;
+  animation: find-content 0.24s ease-out 0.14s both;
 }
 
-.find-bar input {
-  width: 190px;
-  border: 0;
-  background: transparent;
-  outline: none;
-  font-size: 12.5px;
-  color: var(--ink);
+.find-field.is-leaving .lg-input-trailing {
+  animation: find-content-out 0.24s ease-out both;
 }
 
-.find-bar input::placeholder {
-  color: #a0a0a5;
+@keyframes find-content-out {
+  to {
+    opacity: 0;
+    transform: translateX(8px);
+  }
+}
+
+@keyframes find-content {
+  from {
+    opacity: 0;
+    transform: translateX(8px);
+  }
 }
 
 .find-count {
-  min-width: 38px;
+  min-width: 32px;
   padding: 0 2px;
   text-align: center;
   font-size: 11px;
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;
-}
-
-.find-btn {
-  display: grid;
-  place-items: center;
-  width: 24px;
-  height: 26px;
-  border: 0;
-  border-radius: 5px;
-  background: transparent;
-  color: var(--ink-2);
-  font-size: 13px;
-  line-height: 1;
-  cursor: pointer;
-}
-
-.find-btn:hover {
-  background: rgba(0, 0, 0, 0.055);
-  color: var(--ink);
-}
-
-.find-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-
-.find-close {
-  font-size: 15px;
 }
 
 .ProseMirror .search-match {
@@ -534,19 +418,15 @@ input {
 
 @media (max-width: 720px) {
   .editor-page {
-    padding: 24px 22px 32px;
+    padding: 60px 22px 56px;
   }
 
-  .titlebar {
-    padding: 0 10px;
+  .topbar {
+    padding: 10px;
   }
 
-  .find-bar {
-    right: 20px;
-  }
-
-  .find-bar input {
-    width: 130px;
+  .find-field {
+    width: 220px;
   }
 }
 

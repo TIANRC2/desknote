@@ -14,17 +14,17 @@ import {
   setImageSelection,
 } from './extensions'
 import { SearchHighlight } from './search'
-import { countImages, selectionInfo } from './editor-utils'
+import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { imageFileToDataUrl, isImageFile } from './image'
 import { copySelection } from './clipboard'
 
 type Props = {
   zoom: number
-  wrap: boolean
   onReady: (editor: TiptapEditor | null) => void
-  onChange: (html: string, images: number) => void
+  onChange: () => void
   onSelection: (info: SelectionInfo) => void
+  onFocusChange: (focused: boolean) => void
   onContextMenu: (event: ReactMouseEvent<HTMLDivElement>) => void
 }
 
@@ -51,10 +51,10 @@ const extensions = [
 
 export function Editor({
   zoom,
-  wrap,
   onReady,
   onChange,
   onSelection,
+  onFocusChange,
   onContextMenu,
 }: Props) {
   const editorRef = useRef<TiptapEditor | null>(null)
@@ -62,10 +62,12 @@ export function Editor({
   const onReadyRef = useRef(onReady)
   const onChangeRef = useRef(onChange)
   const onSelectionRef = useRef(onSelection)
+  const onFocusChangeRef = useRef(onFocusChange)
 
   onReadyRef.current = onReady
   onChangeRef.current = onChange
   onSelectionRef.current = onSelection
+  onFocusChangeRef.current = onFocusChange
 
   const insertImages = useCallback(async (files: File[]) => {
     const editor = editorRef.current
@@ -109,11 +111,17 @@ export function Editor({
         },
       },
       onUpdate({ editor }) {
-        onChangeRef.current(editor.getHTML(), countImages(editor))
+        onChangeRef.current()
         onSelectionRef.current(selectionInfo(editor))
       },
       onSelectionUpdate({ editor }) {
         onSelectionRef.current(selectionInfo(editor))
+      },
+      onFocus() {
+        onFocusChangeRef.current(true)
+      },
+      onBlur() {
+        onFocusChangeRef.current(false)
       },
     },
     [],
@@ -124,7 +132,7 @@ export function Editor({
     onReadyRef.current(editor)
     if (import.meta.env.DEV) window.__desknote = editor
     if (editor) {
-      onChangeRef.current(editor.getHTML(), countImages(editor))
+      onChangeRef.current()
       onSelectionRef.current(selectionInfo(editor))
     }
     return () => {
@@ -383,7 +391,7 @@ export function Editor({
   return (
     <div
       ref={scrollRef}
-      className={`editor-scroll${wrap ? '' : ' nowrap'}`}
+      className="editor-scroll"
       style={{ '--editor-zoom': zoom } as CSSProperties}
       onContextMenu={onContextMenu}
     >

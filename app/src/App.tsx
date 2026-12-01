@@ -1,9 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
-import { Button, Glass } from 'glisse'
+import { Button, Glass, SearchField, Toolbar, ToolbarTitle } from 'glisse'
 import type { Editor as TiptapEditor } from '@tiptap/core'
-import { TuningPanel } from './GlassTuningPanel'
-import { deskStyle, glassStyle, useGlassTuning } from './glass-tuning'
 import { Editor } from './Editor'
 import type { SelectionInfo } from './editor-utils'
 import { copySelection } from './clipboard'
@@ -20,21 +18,35 @@ export default function App() {
   return <Notepad />
 }
 
+/** The magnifier, at the size the search field draws it, collapsed or open. */
+function MagnifierIcon() {
+  return (
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      strokeWidth="1.2"
+      strokeLinecap="round"
+      aria-hidden="true"
+      style={{ width: 16, height: 16, display: 'block' }}
+    >
+      <circle cx="7" cy="7.25" r="4.6" />
+      <path d="m10.4 10.65 3.1 3.1" />
+    </svg>
+  )
+}
+
 function Notepad() {
   const [file, setFile] = useState<FileRef | null>(null)
-  const [imageCount, setImageCount] = useState(0)
-  const [selection, setSelection] = useState<SelectionInfo>({ text: false, images: 0 })
+  const [selection, setSelection] = useState<SelectionInfo>({ text: false, chars: 0, images: 0 })
+  const [editorFocused, setEditorFocused] = useState(true)
   const [zoom, setZoom] = useState(1)
-  const [wrap, setWrap] = useState(true)
   const [menu, setMenu] = useState<{ x: number; y: number } | null>(null)
   const [findOpen, setFindOpen] = useState(false)
+  const [findLeaving, setFindLeaving] = useState(false)
   const [findQuery, setFindQuery] = useState('')
   const [findList, setFindList] = useState<SearchMatch[]>([])
   const [findIndex, setFindIndex] = useState(0)
-  const [debugOpen, setDebugOpen] = useState(false)
-  const { tuning, setTuning, reset } = useGlassTuning()
-  const glass = glassStyle(tuning)
-  const glassKey = [tuning.bend, tuning.dispersion, tuning.rimShine, tuning.blur, tuning.edge].join('-')
 
   const editorRef = useRef<TiptapEditor | null>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
@@ -89,7 +101,7 @@ function Notepad() {
   }, [])
 
   const closeFind = useCallback(() => {
-    setFindOpen(false)
+    setFindLeaving(true)
     setFindQuery('')
     setFindList([])
     setFindIndex(0)
@@ -99,6 +111,20 @@ function Notepad() {
       editor.commands.focus()
     }
   }, [])
+
+  const openFind = useCallback(() => {
+    setFindLeaving(false)
+    setFindOpen(true)
+  }, [])
+
+  useEffect(() => {
+    if (!findLeaving) return
+    const timer = window.setTimeout(() => {
+      setFindLeaving(false)
+      setFindOpen(false)
+    }, 400)
+    return () => window.clearTimeout(timer)
+  }, [findLeaving])
 
   const stepFind = useCallback((delta: number) => {
     const editor = editorRef.current
@@ -117,9 +143,7 @@ function Notepad() {
     scrollToMatch(editor, matches[next])
   }, [findQuery, findIndex])
 
-  const handleChange = useCallback((_html: string, images: number) => {
-    setImageCount(images)
-
+  const handleChange = useCallback(() => {
     if (findOpen && findQuery) {
       window.setTimeout(() => {
         const editor = editorRef.current
@@ -135,6 +159,16 @@ function Notepad() {
   const handleSelection = useCallback((info: SelectionInfo) => {
     setSelection(info)
   }, [])
+
+  const hasSelection = editorFocused && (selection.chars > 0 || selection.images > 0)
+  const selectionLabel = hasSelection
+    ? `选中 ${[
+        selection.chars > 0 ? `${selection.chars} 个字符` : '',
+        selection.images > 0 ? `${selection.images} 张图片` : '',
+      ]
+        .filter(Boolean)
+        .join(' · ')}`
+    : ''
 
   const openMenu = useCallback((event: ReactMouseEvent<HTMLDivElement>) => {
     event.preventDefault()
@@ -188,7 +222,7 @@ function Notepad() {
 
       if (key === 'f') {
         event.preventDefault()
-        setFindOpen(true)
+        openFind()
         requestAnimationFrame(() => {
           findInputRef.current?.focus()
           findInputRef.current?.select()
@@ -228,7 +262,7 @@ function Notepad() {
 
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [saveFile, openFile])
+  }, [saveFile, openFile, openFind])
 
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
@@ -241,14 +275,6 @@ function Notepad() {
     return () => window.removeEventListener('wheel', onWheel)
   }, [])
 
-  const status = selection.text
-    ? selection.images
-      ? `已选中 ${selection.images} 张图片和文字`
-      : '已选中文字'
-    : selection.images
-      ? `已选中 ${selection.images} 张图片`
-      : ''
-
   const copyNow = () => {
     if (editorRef.current) {
       void copySelection(editorRef.current).catch(error => console.error(error))
@@ -260,72 +286,107 @@ function Notepad() {
   }
 
   return (
-    <div className="app" style={deskStyle(tuning)}>
-      <header className="titlebar">
-        <Glass key={`title-${glassKey}`} variant="regular" className="title-glass" style={glass}>
-          <span className="doc-icon" aria-hidden="true">
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M4 1.8h4.6L12.2 5.4v8.8H4z" />
-              <path d="M8.5 1.9v3.6h3.6" />
-            </svg>
-          </span>
-          <span
-            className={`title-input title-name${file ? '' : ' is-new'}`}
-            title={file?.path ?? DEFAULT_NAME}
-          >
-            {file?.name ?? DEFAULT_NAME}
-          </span>
-        </Glass>
-        <span className="grow" />
-
-        <Button
-          key={`open-${glassKey}`}
-          size="md"
-          style={glass}
-          aria-label="打开"
-          title="打开 (Ctrl+O)"
-          onClick={() => void openFile()}
-          icon={
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M1.8 4.3a1 1 0 0 1 1-1h3l1.4 1.6h5a1 1 0 0 1 1 1V6H1.8z" />
-              <path d="M1.8 6h12.4l-1.3 6.1a1 1 0 0 1-1 .8H3.1a1 1 0 0 1-1-.8z" />
-            </svg>
-          }
+    <div className="app">
+      <div className="topbar">
+        <Toolbar
+          className="top-toolbar"
+          items={[
+            [
+              {
+                label: '打开 (Ctrl+O)',
+                icon: (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M1.8 4.3a1 1 0 0 1 1-1h3l1.4 1.6h5a1 1 0 0 1 1 1V6H1.8z" />
+                    <path d="M1.8 6h12.4l-1.3 6.1a1 1 0 0 1-1 .8H3.1a1 1 0 0 1-1-.8z" />
+                  </svg>
+                ),
+                onSelect: () => void openFile(),
+              },
+              {
+                label: '保存 (Ctrl+S)',
+                icon: (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M2.8 2.8h8.2l2.2 2.2v8.2H2.8z" />
+                    <path d="M5 2.8h4.6v3H5zM4.9 9.3h6.2v3.9H4.9z" />
+                  </svg>
+                ),
+                onSelect: () => void saveFile(),
+              },
+            ],
+            <ToolbarTitle
+              key="title"
+              title={file?.name ?? DEFAULT_NAME}
+              subtitle={file ? undefined : '未保存'}
+            />,
+            findOpen || findLeaving ? (
+              <div className={`find-bar${findLeaving ? ' is-leaving' : ''}`} role="search">
+                <SearchField
+                  ref={findInputRef}
+                  size="md"
+                  className={`find-field${findLeaving ? ' is-leaving' : ''}`}
+                  value={findQuery}
+                  onValueChange={value => {
+                    setFindQuery(value)
+                    runSearch(value, 0)
+                  }}
+                  onKeyDown={event => {
+                    if (event.key === 'Enter') {
+                      event.preventDefault()
+                      stepFind(event.shiftKey ? -1 : 1)
+                    }
+                    if (event.key === 'Escape') {
+                      event.preventDefault()
+                      closeFind()
+                    }
+                  }}
+                  placeholder=""
+                  aria-label="查找"
+                  spellCheck={false}
+                  clearable={false}
+                  icon={<MagnifierIcon />}
+                  trailing={
+                    <>
+                      <span className="find-count">
+                        {findQuery
+                          ? findList.length
+                            ? `${findIndex + 1}/${findList.length}`
+                            : '无结果'
+                          : ''}
+                      </span>
+                    </>
+                  }
+                />
+                <Button
+                  className="find-close-btn"
+                  size="md"
+                  variant="filled"
+                  tint="rgba(255, 59, 48, 0.75)"
+                  aria-label="关闭查找"
+                  title="关闭 (Esc)"
+                  onClick={closeFind}
+                  icon={
+                    <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+                      <path d="m4 4 8 8M12 4l-8 8" />
+                    </svg>
+                  }
+                />
+              </div>
+            ) : [
+              {
+                label: '查找 (Ctrl+F)',
+                icon: (
+                  <span className="find-magnifier">
+                    <MagnifierIcon />
+                  </span>
+                ),
+                onSelect: openFind,
+              },
+            ],
+          ]}
         />
+        <div className="zoom-cluster">
         <Button
-          key={`save-${glassKey}`}
           size="md"
-          style={glass}
-          aria-label="保存"
-          title="保存 (Ctrl+S)"
-          onClick={() => void saveFile()}
-          icon={
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.8 2.8h8.2l2.2 2.2v8.2H2.8z" />
-              <path d="M5 2.8h4.6v3H5zM4.9 9.3h6.2v3.9H4.9z" />
-            </svg>
-          }
-        />
-
-        <Button
-          key={`wrap-${glassKey}`}
-          size="md"
-          style={{ ...glass, color: wrap ? 'var(--accent)' : undefined }}
-          aria-pressed={wrap}
-          aria-label="自动换行"
-          title="自动换行"
-          onClick={() => setWrap(value => !value)}
-          icon={
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">
-              <path d="M2.2 4h11.6M2.2 8h8.2a2.6 2.6 0 1 1 0 5.2H8" />
-              <path d="M9.7 11.4 8.2 13.2l1.5 1.6" />
-            </svg>
-          }
-        />
-        <Button
-          key={`minus-${glassKey}`}
-          size="md"
-          style={glass}
           aria-label="缩小"
           title="缩小 (Ctrl+-)"
           onClick={() => setZoom(value => clampZoom(value - 0.1))}
@@ -336,9 +397,7 @@ function Notepad() {
           }
         />
         <Button
-          key={`plus-${glassKey}`}
           size="md"
-          style={glass}
           aria-label="放大"
           title="放大 (Ctrl++)"
           onClick={() => setZoom(value => clampZoom(value + 0.1))}
@@ -348,113 +407,22 @@ function Notepad() {
             </svg>
           }
         />
-        <Button
-          key={`tune-${glassKey}`}
-          size="md"
-          style={glass}
-          aria-label="玻璃效果调试"
-          title="玻璃效果调试"
-          aria-expanded={debugOpen}
-          onClick={() => setDebugOpen(value => !value)}
-          icon={
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round">
-              <path d="M2.5 4.5h3M9.5 4.5h4M2.5 8h6M12.5 8h1M2.5 11.5h1.5M7 11.5h6.5" />
-              <circle cx="7.5" cy="4.5" r="1.6" />
-              <circle cx="10.5" cy="8" r="1.6" />
-              <circle cx="5" cy="11.5" r="1.6" />
-            </svg>
-          }
-        />
-      </header>
+        </div>
+      </div>
 
       <Editor
         zoom={zoom}
-        wrap={wrap}
         onReady={handleReady}
         onChange={handleChange}
         onSelection={handleSelection}
+        onFocusChange={setEditorFocused}
         onContextMenu={openMenu}
       />
 
-      <footer className="statusbar">
-        <span className="status-text">{status}</span>
-        <Glass key={`count-${glassKey}`} variant="regular" className="status-glass" style={glass}>
-          {imageCount} 张图片
+      {hasSelection && (
+        <Glass variant="regular" className="selection-pill">
+          {selectionLabel}
         </Glass>
-      </footer>
-
-      {debugOpen && (
-        <TuningPanel
-          tuning={tuning}
-          onChange={patch => setTuning(value => ({ ...value, ...patch }))}
-          onReset={reset}
-          onClose={() => setDebugOpen(false)}
-        />
-      )}
-
-      {findOpen && (
-        <div className="find-bar" role="search">
-          <input
-            ref={findInputRef}
-            value={findQuery}
-            onChange={event => {
-              setFindQuery(event.target.value)
-              runSearch(event.target.value, 0)
-            }}
-            onKeyDown={event => {
-              if (event.key === 'Enter') {
-                event.preventDefault()
-                stepFind(event.shiftKey ? -1 : 1)
-              }
-              if (event.key === 'Escape') {
-                event.preventDefault()
-                closeFind()
-              }
-            }}
-            placeholder="查找"
-            aria-label="查找"
-            spellCheck={false}
-          />
-          <span className="find-count">
-            {findQuery
-              ? findList.length
-                ? `${findIndex + 1}/${findList.length}`
-                : '无结果'
-              : ''}
-          </span>
-          <button
-            className="find-btn"
-            type="button"
-            aria-label="上一个"
-            title="上一个 (Shift+Enter)"
-            disabled={!findList.length}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => stepFind(-1)}
-          >
-            ↑
-          </button>
-          <button
-            className="find-btn"
-            type="button"
-            aria-label="下一个"
-            title="下一个 (Enter)"
-            disabled={!findList.length}
-            onMouseDown={event => event.preventDefault()}
-            onClick={() => stepFind(1)}
-          >
-            ↓
-          </button>
-          <button
-            className="find-btn find-close"
-            type="button"
-            aria-label="关闭查找"
-            title="关闭 (Esc)"
-            onMouseDown={event => event.preventDefault()}
-            onClick={closeFind}
-          >
-            ×
-          </button>
-        </div>
       )}
 
       {menu && (
