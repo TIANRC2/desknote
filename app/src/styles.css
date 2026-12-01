@@ -116,6 +116,19 @@ input {
   color: #8f8f96;
 }
 
+.title-name {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  line-height: 1.3;
+  cursor: default;
+}
+
+.title-name.is-new {
+  color: #8f8f96;
+}
+
 .grow {
   flex: 1;
 }

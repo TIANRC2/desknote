@@ -20,7 +20,6 @@ import { imageFileToDataUrl, isImageFile } from './image'
 import { copySelection } from './clipboard'
 
 type Props = {
-  initialHtml: string
   zoom: number
   wrap: boolean
   onReady: (editor: TiptapEditor | null) => void
@@ -51,7 +50,6 @@ const extensions = [
 ]
 
 export function Editor({
-  initialHtml,
   zoom,
   wrap,
   onReady,
@@ -82,7 +80,7 @@ export function Editor({
   const editor = useEditor(
     {
       extensions,
-      content: initialHtml,
+      content: '',
       autofocus: true,
       editorProps: {
         handlePaste(_view, event) {

@@ -9,34 +9,19 @@ import type { SelectionInfo } from './editor-utils'
 import { copySelection } from './clipboard'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
-import { loadNote, saveNote } from './storage'
+import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 
-type Initial = {
-  title: string
-  html: string
-}
+type FileRef = { path: string; name: string }
 
 const clampZoom = (value: number) =>
   Math.min(1.5, Math.max(0.8, Math.round(value * 10) / 10))
 
 export default function App() {
-  const [initial, setInitial] = useState<Initial | null>(null)
-
-  useEffect(() => {
-    loadNote()
-      .then(note => setInitial({ title: note?.title ?? '', html: note?.html ?? '' }))
-      .catch(error => {
-        console.error(error)
-        setInitial({ title: '', html: '' })
-      })
-  }, [])
-
-  if (!initial) return <div className="app" />
-  return <Notepad initial={initial} />
+  return <Notepad />
 }
 
-function Notepad({ initial }: { initial: Initial }) {
-  const [title, setTitle] = useState(initial.title)
+function Notepad() {
+  const [file, setFile] = useState<FileRef | null>(null)
   const [imageCount, setImageCount] = useState(0)
   const [selection, setSelection] = useState<SelectionInfo>({ text: false, images: 0 })
   const [zoom, setZoom] = useState(1)
@@ -52,38 +37,39 @@ function Notepad({ initial }: { initial: Initial }) {
   const glassKey = [tuning.bend, tuning.dispersion, tuning.rimShine, tuning.blur, tuning.edge].join('-')
 
   const editorRef = useRef<TiptapEditor | null>(null)
-  const titleRef = useRef(title)
-  const saveTimer = useRef<number | undefined>(undefined)
   const findInputRef = useRef<HTMLInputElement>(null)
 
-  titleRef.current = title
-
-  const save = useCallback(async () => {
-    const note = {
-      title: titleRef.current.trim() || '无标题便笺',
-      html: editorRef.current?.getHTML() ?? '',
-      updatedAt: Date.now(),
-    }
+  const openFile = useCallback(async () => {
     try {
-      await saveNote(note)
+      const note = await openNoteFile()
+      const editor = editorRef.current
+      if (!note || !editor) return
+      editor.commands.setContent(note.content, { emitUpdate: true })
+      editor.commands.focus()
+      setFile({ path: note.path, name: note.name })
+    } catch (error) {
+      console.error('open failed', error)
+      window.alert(`打开失败：${String(error)}`)
+    }
+  }, [])
+
+  const saveFile = useCallback(async () => {
+    const editor = editorRef.current
+    if (!editor) return
+    try {
+      const path = await saveNoteFile(
+        editor.getHTML(),
+        file?.path ?? null,
+        file?.name ?? DEFAULT_NAME,
+      )
+      if (path) {
+        setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
+      }
     } catch (error) {
       console.error('save failed', error)
+      window.alert(`保存失败：${String(error)}`)
     }
-  }, [])
-
-  const scheduleSave = useCallback(() => {
-    window.clearTimeout(saveTimer.current)
-    saveTimer.current = window.setTimeout(() => void save(), 500)
-  }, [save])
-
-  const flushSave = useCallback(() => {
-    window.clearTimeout(saveTimer.current)
-    void save()
-  }, [save])
-
-  useEffect(() => {
-    return () => window.clearTimeout(saveTimer.current)
-  }, [])
+  }, [file?.path, file?.name])
 
   const handleReady = useCallback((editor: TiptapEditor | null) => {
     editorRef.current = editor
@@ -133,7 +119,6 @@ function Notepad({ initial }: { initial: Initial }) {
 
   const handleChange = useCallback((_html: string, images: number) => {
     setImageCount(images)
-    scheduleSave()
 
     if (findOpen && findQuery) {
       window.setTimeout(() => {
@@ -145,7 +130,7 @@ function Notepad({ initial }: { initial: Initial }) {
         setSearch(editor, matches, 0)
       }, 0)
     }
-  }, [scheduleSave, findOpen, findQuery])
+  }, [findOpen, findQuery])
 
   const handleSelection = useCallback((info: SelectionInfo) => {
     setSelection(info)
@@ -211,6 +196,18 @@ function Notepad({ initial }: { initial: Initial }) {
         return
       }
 
+      if (key === 's') {
+        event.preventDefault()
+        void saveFile()
+        return
+      }
+
+      if (key === 'o') {
+        event.preventDefault()
+        void openFile()
+        return
+      }
+
       if (key === '0') {
         event.preventDefault()
         setZoom(1)
@@ -231,7 +228,7 @@ function Notepad({ initial }: { initial: Initial }) {
 
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [])
+  }, [saveFile, openFile])
 
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
@@ -272,23 +269,43 @@ function Notepad({ initial }: { initial: Initial }) {
               <path d="M8.5 1.9v3.6h3.6" />
             </svg>
           </span>
-          <input
-            className="title-input"
-            value={title}
-            onChange={event => {
-              setTitle(event.target.value)
-              scheduleSave()
-            }}
-            onBlur={flushSave}
-            onKeyDown={event => {
-              if (event.key === 'Enter') event.currentTarget.blur()
-            }}
-            placeholder="无标题便笺"
-            aria-label="便笺标题"
-            spellCheck={false}
-          />
+          <span
+            className={`title-input title-name${file ? '' : ' is-new'}`}
+            title={file?.path ?? DEFAULT_NAME}
+          >
+            {file?.name ?? DEFAULT_NAME}
+          </span>
         </Glass>
         <span className="grow" />
+
+        <Button
+          key={`open-${glassKey}`}
+          size="md"
+          style={glass}
+          aria-label="打开"
+          title="打开 (Ctrl+O)"
+          onClick={() => void openFile()}
+          icon={
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M1.8 4.3a1 1 0 0 1 1-1h3l1.4 1.6h5a1 1 0 0 1 1 1V6H1.8z" />
+              <path d="M1.8 6h12.4l-1.3 6.1a1 1 0 0 1-1 .8H3.1a1 1 0 0 1-1-.8z" />
+            </svg>
+          }
+        />
+        <Button
+          key={`save-${glassKey}`}
+          size="md"
+          style={glass}
+          aria-label="保存"
+          title="保存 (Ctrl+S)"
+          onClick={() => void saveFile()}
+          icon={
+            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M2.8 2.8h8.2l2.2 2.2v8.2H2.8z" />
+              <path d="M5 2.8h4.6v3H5zM4.9 9.3h6.2v3.9H4.9z" />
+            </svg>
+          }
+        />
 
         <Button
           key={`wrap-${glassKey}`}
@@ -351,7 +368,6 @@ function Notepad({ initial }: { initial: Initial }) {
       </header>
 
       <Editor
-        initialHtml={initial.html}
         zoom={zoom}
         wrap={wrap}
         onReady={handleReady}
