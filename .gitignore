@@ -10,6 +10,7 @@ gen/
 # logs and local editor state
 *.log
 *.local
+.claude/worktrees/
 .env
 .env.*
 
