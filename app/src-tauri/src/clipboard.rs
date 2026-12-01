@@ -1,7 +1,7 @@
 use base64::Engine;
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
 use windows::core::PCWSTR;
@@ -30,16 +30,18 @@ pub fn copy_selection(html: String, text: String, images: Vec<String>) -> Result
 
 pub fn write_clipboard(html: &str, text: &str, images: &[String]) -> Result<(), String> {
     let files = write_images(images);
-    let html_payload = build_html_payload(html);
+    // 桌面程序（QQ/Word/WPS）只认 CF_HTML 里的 file:// 图片，base64 data URI 会被丢掉
+    let html_payload = build_html_payload(&localize_images(html, images, &files));
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
+    let paths: Vec<PathBuf> = files.iter().flatten().cloned().collect();
 
     unsafe {
         open_clipboard()?;
         let result = (|| -> Result<(), String> {
             EmptyClipboard().map_err(|error| error.to_string())?;
 
-            if !files.is_empty() {
-                set_bytes(CF_HDROP, &build_dropfiles(&files))?;
+            if !paths.is_empty() {
+                set_bytes(CF_HDROP, &build_dropfiles(&paths))?;
             }
             if !text.is_empty() {
                 set_bytes(CF_UNICODETEXT, &utf16_bytes(&text))?;
@@ -59,7 +61,8 @@ fn clip_dir() -> PathBuf {
     std::env::temp_dir().join("desknote-clip")
 }
 
-fn write_images(images: &[String]) -> Vec<PathBuf> {
+// 与 images 一一对应；写不出来的位置是 None
+fn write_images(images: &[String]) -> Vec<Option<PathBuf>> {
     if images.is_empty() {
         return Vec::new();
     }
@@ -67,26 +70,49 @@ fn write_images(images: &[String]) -> Vec<PathBuf> {
     let dir = clip_dir();
     let _ = fs::remove_dir_all(&dir);
     if fs::create_dir_all(&dir).is_err() {
-        return Vec::new();
+        return vec![None; images.len()];
     }
 
-    let mut paths = Vec::new();
-    for (index, src) in images.iter().enumerate() {
-        let Some((mime, bytes)) = parse_data_url(src) else {
-            continue;
-        };
-        let ext = match mime {
-            "image/jpeg" => "jpg",
-            "image/webp" => "webp",
-            "image/gif" => "gif",
-            _ => "png",
-        };
-        let path = dir.join(format!("{:02}.{}", index + 1, ext));
-        if fs::write(&path, bytes).is_ok() {
-            paths.push(path);
+    images
+        .iter()
+        .enumerate()
+        .map(|(index, src)| {
+            let (mime, bytes) = parse_data_url(src)?;
+            let ext = match mime {
+                "image/jpeg" => "jpg",
+                "image/webp" => "webp",
+                "image/gif" => "gif",
+                _ => "png",
+            };
+            let path = dir.join(format!("{:02}.{}", index + 1, ext));
+            fs::write(&path, bytes).ok()?;
+            Some(path)
+        })
+        .collect()
+}
+
+// 把 CF_HTML 里的 base64 图片换成临时文件的 file:// 地址
+fn localize_images(html: &str, images: &[String], files: &[Option<PathBuf>]) -> String {
+    let mut out = html.to_string();
+    for (src, path) in images.iter().zip(files) {
+        if let Some(path) = path {
+            out = out.replacen(src.as_str(), &file_url(path), 1);
         }
     }
-    paths
+    out
+}
+
+fn file_url(path: &Path) -> String {
+    let mut out = String::from("file:///");
+    // 临时目录可能带中文用户名或空格，按 URL 规则转义
+    for byte in path.to_string_lossy().replace('\\', "/").bytes() {
+        if byte == b' ' || !byte.is_ascii() {
+            out.push_str(&format!("%{byte:02X}"));
+        } else {
+            out.push(byte as char);
+        }
+    }
+    out
 }
 
 fn parse_data_url(src: &str) -> Option<(&str, Vec<u8>)> {
@@ -227,6 +253,30 @@ mod tests {
         assert_eq!(&payload[start_fragment..end_fragment], fragment);
         assert!(payload[..start_fragment].ends_with("<!--StartFragment-->"));
         assert!(payload[end_fragment..end_html].starts_with("<!--EndFragment-->"));
+    }
+
+    #[test]
+    fn html_images_point_at_temp_files() {
+        let src = "data:image/png;base64,iVBORw0KGgo=";
+        let html = format!("<p>hi</p><img src=\"{src}\">");
+        let out = localize_images(
+            &html,
+            &[src.to_string()],
+            &[Some(PathBuf::from(r"C:\Temp\a b\01.png"))],
+        );
+        assert_eq!(out, r#"<p>hi</p><img src="file:///C:/Temp/a%20b/01.png">"#);
+
+        assert_eq!(
+            file_url(Path::new(r"C:\Users\陈\Temp\01.png")),
+            "file:///C:/Users/%E9%99%88/Temp/01.png"
+        );
+    }
+
+    #[test]
+    fn unwritten_image_keeps_data_uri() {
+        let src = "data:image/png;base64,AA";
+        let html = format!("<img src=\"{src}\">");
+        assert_eq!(localize_images(&html, &[src.to_string()], &[None]), html);
     }
 
     #[test]
