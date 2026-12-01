@@ -253,20 +253,22 @@ export function Editor({
       end: { x: number; y: number },
     ) => {
       const doc = ed.state.doc
-      const a = ed.view.posAtCoords(clampPoint(start.x, start.y))
-      const b = ed.view.posAtCoords(clampPoint(end.x, end.y))
-      if (!a && !b) return
-
-      let from = a?.pos ?? b!.pos
-      let to = b?.pos ?? a!.pos
-      if (from > to) [from, to] = [to, from]
-
       const rect = {
         left: Math.min(start.x, end.x),
         top: Math.min(start.y, end.y),
         right: Math.max(start.x, end.x),
         bottom: Math.max(start.y, end.y),
       }
+
+      // 用矩形自身的左上/右下角取位置：拖动起止点会被吸附到离它最近的一行，
+      // 两个端点都落在文字下方时文字就漏选了，拖动方向不同结果也不同
+      const a = ed.view.posAtCoords(clampPoint(rect.left, rect.top))
+      const b = ed.view.posAtCoords(clampPoint(rect.right, rect.bottom))
+      if (!a && !b) return
+
+      let from = a?.pos ?? b!.pos
+      let to = b?.pos ?? a!.pos
+      if (from > to) [from, to] = [to, from]
 
       // 框到的图片也并进来，避免坐标正好落在图片内部时选不中
       for (const pos of imagePositionsIn(imagesInRect(rect))) {
