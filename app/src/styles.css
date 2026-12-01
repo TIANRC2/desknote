@@ -405,3 +405,48 @@ input {
     animation-duration: 0.01ms !important;
   }
 }
+
+/* 右下角的粘贴提示（独立小窗，整窗就是那块深色底） */
+.hud-doc,
+.hud-doc body,
+.hud-doc #root {
+  background: #18181b;
+}
+
+.hud-root {
+  height: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 0 12px;
+  pointer-events: none;
+}
+
+.hud-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  max-width: 100%;
+  color: #fff;
+  font-size: 12px;
+  letter-spacing: 0.2px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  animation: hud-in 0.14s cubic-bezier(0.2, 0.8, 0.2, 1);
+}
+
+.hud-dot {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #34d399;
+}
+
+@keyframes hud-in {
+  from {
+    opacity: 0;
+    transform: translateY(3px);
+  }
+}

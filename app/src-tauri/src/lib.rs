@@ -1,8 +1,11 @@
 mod clipboard;
+mod deliver;
+mod hud;
 
 use std::path::PathBuf;
 
 use serde::Serialize;
+use tauri::Manager;
 use windows::core::{w, PCWSTR, PWSTR};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
@@ -92,9 +95,29 @@ fn open_note() -> Result<Option<OpenedNote>, String> {
     }))
 }
 
+// 复制的同时把内容记进便笺自己的剪贴板，供全局快捷键投放
+#[tauri::command]
+fn copy_selection(
+    app: tauri::AppHandle,
+    html: String,
+    text: String,
+    images: Vec<String>,
+) -> Result<(), String> {
+    deliver::remember(
+        &app,
+        deliver::Payload {
+            html: html.clone(),
+            text: text.clone(),
+            images: images.clone(),
+        },
+    );
+    clipboard::copy_selection(html, text, images)
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .manage(deliver::Stash::default())
         .setup(|app| {
             if cfg!(debug_assertions) {
                 app.handle().plugin(
@@ -103,10 +126,20 @@ pub fn run() {
                         .build(),
                 )?;
             }
+            hud::create(app.handle());
+            deliver::listen(app.handle().clone());
             Ok(())
         })
+        .on_window_event(|window, event| {
+            // 提示小窗也是窗口，关掉主窗口时要整个退出，别留个幽灵进程占着快捷键
+            if window.label() == "main"
+                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
+            {
+                window.app_handle().exit(0);
+            }
+        })
         .invoke_handler(tauri::generate_handler![
-            clipboard::copy_selection,
+            copy_selection,
             save_note,
             open_note
         ])

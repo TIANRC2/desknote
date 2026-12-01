@@ -17,7 +17,8 @@ import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { imageFileToDataUrl, isImageFile } from './image'
-import { copySelection } from './clipboard'
+import { copySelection, isTauri } from './clipboard'
+import { listen } from '@tauri-apps/api/event'
 
 type Props = {
   zoom: number
@@ -151,6 +152,19 @@ export function Editor({
     }
     document.addEventListener('copy', handler)
     return () => document.removeEventListener('copy', handler)
+  }, [])
+
+  // 全局快捷键在便笺里按下时，等同于复制当前选区
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen('desknote-copy', () => {
+      const ed = editorRef.current
+      if (ed) void copySelection(ed).catch(error => console.error('copy failed', error))
+    }).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
   }, [])
 
   useEffect(() => {

@@ -23,7 +23,6 @@ struct DropFiles {
     f_wide: i32,
 }
 
-#[tauri::command]
 pub fn copy_selection(html: String, text: String, images: Vec<String>) -> Result<(), String> {
     write_clipboard(&html, &text, &images)
 }
