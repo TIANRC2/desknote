@@ -411,6 +411,402 @@ input {
   }
 }
 
+/* 设置：Sheet 里一组一组排下来的设置行 */
+.settings {
+  display: flex;
+  flex-direction: column;
+  gap: 26px;
+  padding: 8px 20px 30px;
+}
+
+.settings-group {
+  display: flex;
+  flex-direction: column;
+}
+
+.settings-group-title {
+  margin: 0 0 8px;
+  padding: 0 4px;
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.01em;
+  color: var(--ink-2);
+}
+
+.settings-rows {
+  overflow: hidden;
+  border: 1px solid rgba(0, 0, 0, 0.06);
+  border-radius: 12px;
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.settings-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  min-height: 54px;
+  padding: 9px 14px;
+}
+
+.settings-row + .settings-row {
+  border-top: 1px solid rgba(0, 0, 0, 0.06);
+}
+
+.settings-label {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  font-size: 13.5px;
+  color: var(--ink);
+}
+
+.settings-hint {
+  font-size: 11px;
+  color: var(--ink-3);
+}
+
+.settings-value {
+  font-size: 13px;
+  color: var(--ink-2);
+  font-variant-numeric: tabular-nums;
+}
+
+.settings-actions {
+  display: flex;
+  flex: none;
+  gap: 8px;
+}
+
+.settings-note {
+  margin: 8px 4px 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: var(--ink-2);
+}
+
+.settings-path {
+  margin: 8px 4px 0;
+  font-size: 11px;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.settings-error {
+  margin: 6px 4px 0;
+  font-size: 11.5px;
+  line-height: 1.5;
+  color: #c0392b;
+}
+
+/* 设置 Sheet 的滚动条：藏掉原生的（含 glisse 用来做边缘柔化的代理滚动条），滚动时才露出一条细线 */
+.settings-sheet .lg-sheet-body,
+.settings-sheet .lg-scroller {
+  scrollbar-width: none;
+}
+
+.settings-sheet .lg-sheet-body::-webkit-scrollbar,
+.settings-sheet .lg-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.sheet-scrollbar {
+  position: absolute;
+  top: calc(var(--lg-sheet-over, 52px) + 6px);
+  right: 6px;
+  bottom: 18px;
+  width: 4px;
+  z-index: 2;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 260ms ease;
+}
+
+.sheet-scrollbar.is-visible {
+  opacity: 1;
+}
+
+.sheet-scrollbar-thumb {
+  position: absolute;
+  inset: 0 0 auto;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.28);
+  will-change: transform;
+}
+
+/* 越界时朝撞到的那一端压扁 */
+.sheet-scrollbar-thumb[data-edge='top'] {
+  transform-origin: top;
+}
+
+.sheet-scrollbar-thumb[data-edge='bottom'] {
+  transform-origin: bottom;
+}
+
+.settings .shortcut-field.lg-glass {
+  flex: none;
+  justify-content: flex-end;
+  gap: 3px;
+  min-width: 156px;
+  height: 32px;
+  padding: 0 10px;
+  font-size: 11px;
+}
+
+.settings .shortcut-field.is-recording {
+  justify-content: center;
+  outline: 2px solid var(--accent);
+  outline-offset: 1px;
+  animation: record-pulse 1.6s ease-in-out infinite;
+}
+
+.shortcut-prompt {
+  font-size: 11.5px;
+  letter-spacing: 0.02em;
+  color: var(--accent);
+}
+
+.shortcut-field kbd,
+.clip-keys kbd {
+  min-width: 20px;
+  height: 18px;
+  padding: 0 4px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.72);
+  box-shadow: 0 0 0 0.5px rgba(0, 0, 0, 0.08);
+  color: var(--ink);
+  font-family: inherit;
+  font-size: 10.5px;
+  line-height: 1;
+}
+
+@keyframes record-pulse {
+  0%,
+  100% {
+    outline-color: var(--accent);
+  }
+  50% {
+    outline-color: rgba(11, 99, 246, 0.2);
+  }
+}
+
+/* 剪贴板：全局置顶的独立小窗，窗后是系统亚克力 */
+.clip-doc,
+.clip-doc body,
+.clip-doc #root {
+  background: transparent;
+}
+
+.clip-root {
+  position: relative;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  padding: 18px 16px 14px;
+  background: rgba(248, 248, 250, 0.26);
+  color: var(--ink);
+  user-select: none;
+}
+
+.clip-root > .clip-surface {
+  --lg-glass: rgba(250, 250, 252, 0.4);
+  --lg-blur: 30px;
+  --lg-saturate: 1.9;
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  border-radius: 16px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.75),
+    inset 0 0 0 1px rgba(255, 255, 255, 0.3),
+    inset 0 -14px 30px rgba(0, 0, 0, 0.035),
+    0 24px 70px rgba(0, 0, 0, 0.22);
+}
+
+.clip-root > :not(.clip-surface) {
+  position: relative;
+  z-index: 1;
+}
+
+.clip-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 0 2px 14px;
+}
+
+.clip-heading {
+  min-width: 0;
+}
+
+.clip-title {
+  margin: 0;
+  font-size: 17px;
+  line-height: 1.25;
+  font-weight: 650;
+  letter-spacing: -0.012em;
+}
+
+.clip-sub {
+  margin: 3px 0 0;
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: var(--ink-3);
+}
+
+.clip-scroll {
+  flex: 1;
+  min-height: 0;
+  margin: 0 -4px;
+}
+
+.clip-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 2px 4px 8px;
+}
+
+.clip-item {
+  display: flex;
+  align-items: center;
+  gap: 11px;
+  width: 100%;
+  padding: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.42);
+  border-radius: 11px;
+  background: rgba(255, 255, 255, 0.55);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    0 1px 2px rgba(0, 0, 0, 0.04);
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, border-color 120ms ease, transform 100ms ease;
+}
+
+.clip-item:hover:not(:disabled) {
+  border-color: rgba(255, 255, 255, 0.6);
+  background: rgba(255, 255, 255, 0.72);
+}
+
+.clip-item:active:not(:disabled) {
+  transform: scale(0.988);
+  background: rgba(255, 255, 255, 0.62);
+}
+
+.clip-item:disabled {
+  opacity: 0.6;
+  cursor: default;
+}
+
+.clip-thumb {
+  flex: none;
+  width: 46px;
+  height: 46px;
+  border-radius: 8px;
+  object-fit: cover;
+  background: rgba(255, 255, 255, 0.45);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.5);
+}
+
+.clip-type {
+  flex: none;
+  display: grid;
+  place-items: center;
+  width: 46px;
+  height: 46px;
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.4);
+  color: rgba(0, 0, 0, 0.42);
+  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.5);
+}
+
+.clip-copy {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.clip-text {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--ink);
+  word-break: break-word;
+}
+
+.clip-meta {
+  font-size: 10.5px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.clip-empty {
+  height: 100%;
+  min-height: 280px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  text-align: center;
+  color: var(--ink-3);
+}
+
+.clip-empty-icon {
+  display: grid;
+  place-items: center;
+  width: 48px;
+  height: 48px;
+  margin-bottom: 4px;
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.38);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.5),
+    inset 0 0 0 0.5px rgba(255, 255, 255, 0.45);
+}
+
+.clip-empty p {
+  margin: 0;
+  font-size: 13px;
+  color: var(--ink-2);
+}
+
+.clip-empty > span:last-child {
+  font-size: 11.5px;
+  line-height: 1.7;
+}
+
+.clip-keys {
+  display: inline-flex;
+  gap: 3px;
+  vertical-align: baseline;
+}
+
+.clip-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 12px 4px 0;
+}
+
+.clip-count {
+  font-size: 11px;
+  color: var(--ink-3);
+  font-variant-numeric: tabular-nums;
+}
+
 /* 右下角的粘贴提示（独立小窗，整窗就是那块深色底） */
 .hud-doc,
 .hud-doc body,

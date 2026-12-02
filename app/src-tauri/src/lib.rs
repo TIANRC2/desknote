@@ -1,15 +1,25 @@
 mod clipboard;
 mod deliver;
 mod hud;
+mod panel;
 
 use std::path::PathBuf;
 
 use serde::Serialize;
+use tauri::menu::{Menu, MenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
-use windows::core::{w, PCWSTR, PWSTR};
+use windows::core::{w, IUnknown, PCWSTR, PWSTR};
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
+    COINIT_APARTMENTTHREADED,
+};
 use windows::Win32::UI::Controls::Dialogs::{
     GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
     OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+};
+use windows::Win32::UI::Shell::{
+    FileOpenDialog, IFileOpenDialog, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
 
 #[derive(Serialize)]
@@ -21,12 +31,12 @@ struct OpenedNote {
 
 const FILTER: &str = "网页便笺\0*.html;*.htm\0所有文件\0*.*\0\0";
 
-fn pick_path(save: bool, default_name: &str) -> Option<PathBuf> {
+fn pick_path(save: bool, initial: &str) -> Option<PathBuf> {
     let filter: Vec<u16> = FILTER.encode_utf16().collect();
     let mut buf = [0u16; 1024];
-    let name: Vec<u16> = default_name.encode_utf16().collect();
-    if name.len() < buf.len() {
-        buf[..name.len()].copy_from_slice(&name);
+    let initial: Vec<u16> = initial.encode_utf16().collect();
+    if initial.len() < buf.len() {
+        buf[..initial.len()].copy_from_slice(&initial);
     }
 
     let mut ofn = OPENFILENAMEW {
@@ -57,18 +67,44 @@ fn pick_path(save: bool, default_name: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
+fn note_file_name(name: &str) -> String {
+    let name = name.trim();
+    let name = if name.is_empty() { "无标题便笺" } else { name };
+    if name.to_ascii_lowercase().ends_with(".html") {
+        name.to_string()
+    } else {
+        format!("{name}.html")
+    }
+}
+
 #[tauri::command(async)]
 fn save_note(
     path: Option<String>,
     default_name: String,
     content: String,
+    dir: Option<String>,
 ) -> Result<Option<String>, String> {
     let target = match path {
         Some(path) => PathBuf::from(path),
         None => {
-            let name = default_name.trim();
-            let name = if name.is_empty() { "无标题便笺.html" } else { name };
-            match pick_path(true, name) {
+            let name = note_file_name(&default_name);
+            let dir = dir.filter(|dir| !dir.trim().is_empty());
+
+            // 设置里选了保存文件夹就直接落盘；同名文件已存在时仍弹窗，免得覆盖旧便笺
+            if let Some(dir) = &dir {
+                let direct = PathBuf::from(dir).join(&name);
+                if !direct.exists() {
+                    std::fs::write(&direct, &content).map_err(|error| error.to_string())?;
+                    return Ok(Some(direct.to_string_lossy().into_owned()));
+                }
+            }
+
+            let initial = match dir {
+                Some(dir) => PathBuf::from(dir).join(&name),
+                None => PathBuf::from(&name),
+            };
+            let initial = initial.to_string_lossy().into_owned();
+            match pick_path(true, &initial) {
                 Some(path) => path,
                 None => return Ok(None),
             }
@@ -109,9 +145,136 @@ fn copy_selection(
             html: html.clone(),
             text: text.clone(),
             images: images.clone(),
+            ..Default::default()
         },
     );
     clipboard::copy_selection(html, text, images)
+}
+
+#[tauri::command]
+fn show_clipboard(app: tauri::AppHandle) {
+    panel::show(&app);
+}
+
+#[tauri::command]
+fn hide_clipboard(app: tauri::AppHandle) {
+    panel::hide(&app);
+}
+
+#[tauri::command]
+fn list_stash(app: tauri::AppHandle) -> Vec<deliver::StashItem> {
+    deliver::list(&app)
+}
+
+#[tauri::command(async)]
+fn paste_stash(app: tauri::AppHandle, id: u64) -> Result<(), String> {
+    deliver::paste_from_stash(&app, id)
+}
+
+#[tauri::command]
+fn clear_stash(app: tauri::AppHandle) {
+    deliver::clear(&app);
+}
+
+#[tauri::command]
+fn set_hotkeys(copy: String, paste: String) -> Result<(), String> {
+    deliver::set_hotkeys(copy, paste)
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    app.exit(0);
+}
+
+#[tauri::command]
+fn hide_main(app: tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.hide();
+    }
+}
+
+#[tauri::command]
+fn app_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+#[tauri::command]
+fn choose_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+    unsafe {
+        let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
+        let result = pick_folder(&app);
+        if initialized {
+            CoUninitialize();
+        }
+        result
+    }
+}
+
+fn pick_folder(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+    unsafe {
+        let dialog: IFileOpenDialog =
+            CoCreateInstance(&FileOpenDialog, None::<&IUnknown>, CLSCTX_INPROC_SERVER)
+                .map_err(|error| error.to_string())?;
+        let options = dialog.GetOptions().map_err(|error| error.to_string())?;
+        dialog
+            .SetOptions(options | FOS_PICKFOLDERS)
+            .map_err(|error| error.to_string())?;
+
+        let owner = app
+            .get_webview_window("main")
+            .and_then(|window| window.hwnd().ok());
+        // 用户点取消时 Show 也返回错误，一并当作没选
+        if dialog.Show(owner).is_err() {
+            return Ok(None);
+        }
+
+        let item = dialog.GetResult().map_err(|error| error.to_string())?;
+        let path = item
+            .GetDisplayName(SIGDN_FILESYSPATH)
+            .map_err(|error| error.to_string())?;
+        let text = path.to_string().map_err(|error| error.to_string());
+        CoTaskMemFree(Some(path.0 as *const core::ffi::c_void));
+        Ok(Some(text?))
+    }
+}
+
+fn show_main(app: &tauri::AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+    }
+}
+
+fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
+    let show = MenuItem::with_id(app, "show", "打开便笺", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &quit])?;
+
+    let mut tray = TrayIconBuilder::new()
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => show_main(app),
+            "quit" => app.exit(0),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -127,22 +290,40 @@ pub fn run() {
                 )?;
             }
             hud::create(app.handle());
+            panel::create(app.handle());
+            if let Err(error) = create_tray(app.handle()) {
+                log::error!("托盘图标创建失败: {error}");
+            }
             deliver::listen(app.handle().clone());
             Ok(())
-        })
-        .on_window_event(|window, event| {
-            // 提示小窗也是窗口，关掉主窗口时要整个退出，别留个幽灵进程占着快捷键
-            if window.label() == "main"
-                && matches!(event, tauri::WindowEvent::CloseRequested { .. })
-            {
-                window.app_handle().exit(0);
-            }
         })
         .invoke_handler(tauri::generate_handler![
             copy_selection,
             save_note,
-            open_note
+            open_note,
+            show_clipboard,
+            hide_clipboard,
+            list_stash,
+            paste_stash,
+            clear_stash,
+            set_hotkeys,
+            quit_app,
+            hide_main,
+            app_version,
+            choose_folder
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::note_file_name;
+
+    #[test]
+    fn note_name_gets_html_extension() {
+        assert_eq!(note_file_name(" 笔记 "), "笔记.html");
+        assert_eq!(note_file_name("a.HTML"), "a.HTML");
+        assert_eq!(note_file_name("  "), "无标题便笺.html");
+    }
 }
