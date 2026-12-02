@@ -12,6 +12,7 @@ import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
 import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 import { SettingsSheet } from './SettingsSheet'
+import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
 import { loadCloseBehavior, loadSaveDir } from './settings'
 
@@ -63,6 +64,7 @@ function Notepad() {
   const [findIndex, setFindIndex] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [closePrompt, setClosePrompt] = useState(false)
+  const [pendingInstall, setPendingInstall] = useState<(() => Promise<void>) | null>(null)
 
   const editorRef = useRef<TiptapEditor | null>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
@@ -140,6 +142,33 @@ function Notepad() {
   const discardAndClose = () => {
     setClosePrompt(false)
     void finishClose()
+  }
+
+  // 更新会退出并重启应用，先确认没保存的内容
+  const runInstall = (install: () => Promise<void>) => {
+    void install().catch(error => console.warn('安装更新失败', error))
+  }
+
+  const requestInstall = (install: () => Promise<void>) => {
+    const editor = editorRef.current
+    if (editor && editor.getHTML() !== savedHtmlRef.current) {
+      setPendingInstall(() => install)
+    } else {
+      runInstall(install)
+    }
+  }
+
+  const saveAndUpdate = async () => {
+    if (!(await saveFile())) return
+    const install = pendingInstall
+    setPendingInstall(null)
+    if (install) runInstall(install)
+  }
+
+  const discardAndUpdate = () => {
+    const install = pendingInstall
+    setPendingInstall(null)
+    if (install) runInstall(install)
   }
 
   const handleReady = useCallback((editor: TiptapEditor | null) => {
@@ -522,6 +551,8 @@ function Notepad() {
 
       <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} />
 
+      <UpdateDock onInstall={requestInstall} />
+
       <Modal
         open={closePrompt}
         onOpenChange={open => {
@@ -546,6 +577,32 @@ function Notepad() {
         }
       >
         <p className="close-prompt-text">便笺里还有未保存的内容，要先保存吗？</p>
+      </Modal>
+
+      <Modal
+        open={pendingInstall !== null}
+        onOpenChange={open => {
+          if (!open) setPendingInstall(null)
+        }}
+        title="内容尚未保存"
+        size="md"
+        closeButton={false}
+        dismissible={false}
+        footer={
+          <>
+            <Button variant="glass" onClick={() => setPendingInstall(null)}>
+              取消
+            </Button>
+            <Button variant="glass" destructive onClick={discardAndUpdate}>
+              不保存并更新
+            </Button>
+            <Button variant="filled" onClick={() => void saveAndUpdate()}>
+              保存并更新
+            </Button>
+          </>
+        }
+      >
+        <p className="close-prompt-text">更新会重启应用，未保存的内容会丢失。要先保存吗？</p>
       </Modal>
     </div>
   )

@@ -256,6 +256,128 @@ input {
   pointer-events: auto;
 }
 
+/* 顶栏左侧的编辑按钮 */
+.image-preview-actions {
+  display: flex;
+  align-items: center;
+  pointer-events: auto;
+}
+
+/* 标注模式：画布按图片原始比例铺在图上 */
+.image-edit {
+  position: relative;
+  line-height: 0;
+  border-radius: 4px;
+}
+
+.image-edit img {
+  display: block;
+  max-width: calc(100vw - 64px);
+  max-height: calc(100vh - 64px);
+  cursor: default;
+  will-change: auto;
+}
+
+/* 手写和图形两层都铺在图上，按原图坐标绘制 */
+.image-edit-surface,
+.image-edit-shapes {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+}
+
+.image-edit-shapes {
+  pointer-events: none;
+}
+
+.image-edit-shapes.is-active {
+  pointer-events: auto;
+  cursor: crosshair;
+}
+
+.image-edit-shapes.is-text {
+  cursor: text;
+}
+
+/* 图上文字输入框，落点就是文字的左上角 */
+.image-edit-text {
+  position: absolute;
+  min-width: 90px;
+  padding: 1px 3px;
+  border: 1px dashed rgba(0, 0, 0, 0.45);
+  border-radius: 3px;
+  background: rgba(255, 255, 255, 0.82);
+  outline: none;
+  font-family: inherit;
+  line-height: 1.2;
+}
+
+/* 图形工具和画笔并排放在查看页底部，高度和按钮尺寸保持一致 */
+.image-edit-bars {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+/* 画笔栏在左，图形工具在右 */
+.image-edit-bar {
+  order: -1;
+}
+
+.image-edit-shapebar {
+  display: flex;
+  align-items: center;
+  gap: 2px;
+  height: 84px;
+  padding: 0 12px;
+  border-radius: 42px;
+  background: linear-gradient(180deg, #ffffff 0%, #f3f2ef 100%);
+  box-shadow:
+    inset 0 1px 0 rgba(255, 255, 255, 0.9),
+    0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 1px 2px rgba(0, 0, 0, 0.05),
+    0 5px 12px rgba(0, 0, 0, 0.09),
+    0 9px 20px rgba(0, 0, 0, 0.06);
+}
+
+.image-edit-shapebtn {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 44px;
+  height: 44px;
+  padding: 0;
+  border: 0;
+  border-radius: 50%;
+  color: #6f6f74;
+  background: transparent;
+  cursor: pointer;
+  transition:
+    background-color 140ms ease,
+    color 140ms ease;
+}
+
+.image-edit-shapebtn:hover:not(:disabled):not([data-active]) {
+  background: rgba(0, 0, 0, 0.05);
+  color: #111;
+}
+
+.image-edit-shapebtn[data-active] {
+  background: #111;
+  color: #fff;
+}
+
+.image-edit-shapebtn:disabled {
+  opacity: 0.28;
+  cursor: default;
+}
+
 @keyframes preview-in {
   from {
     opacity: 0;
@@ -995,4 +1117,68 @@ input {
     opacity: 0;
     transform: translateY(3px);
   }
+}
+
+/* 左下角的更新入口 */
+.update-dock {
+  position: absolute;
+  right: 16px;
+  bottom: 48px;
+  z-index: 25;
+}
+
+/* 圆形图标触发器：黄色底，点开是菜单 */
+.update-dock .update-menu > .lg-button {
+  background-color: #ffd60a;
+  color: #3a2b00;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow:
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 1px 3px rgba(0, 0, 0, 0.12);
+}
+
+.update-dock .update-menu > .lg-button:hover {
+  background-color: #ffe14d;
+}
+
+.update-dock .update-menu > .lg-button:active {
+  background-color: #f0c400;
+}
+
+/* 菜单第一行是标题，不是可选项 */
+.update-dock .lg-menu-item:disabled {
+  justify-content: center;
+  opacity: 1;
+  min-height: 26px;
+  padding: 8px 12px 6px;
+  color: var(--ink-2);
+  font-size: 12px;
+}
+
+/* 下载与重启状态：进度从底部竖向填满按钮 */
+.update-dock .lg-button.update-bar {
+  min-width: 132px;
+  height: 32px;
+  padding: 0 14px;
+  border-radius: 16px;
+  overflow: hidden;
+  color: #3a2b00;
+  font-size: 12.5px;
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+
+.update-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: 0;
+  background: #e8ae00;
+  transition: width 0.15s linear;
+}
+
+.update-bar-label {
+  position: relative;
+  z-index: 1;
 }
