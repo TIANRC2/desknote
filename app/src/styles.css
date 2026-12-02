@@ -98,6 +98,11 @@ input {
   pointer-events: auto;
 }
 
+.top-menu {
+  flex: none;
+  pointer-events: auto;
+}
+
 /* editor */
 .editor-scroll {
   flex: 1;

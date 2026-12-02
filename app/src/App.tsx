@@ -1,12 +1,19 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
-import { Button, ContextMenu, Glass, SearchField, Toolbar, ToolbarTitle } from 'glisse'
+import { Button, ContextMenu, Glass, Menu, Modal, SearchField, Toolbar, ToolbarTitle } from 'glisse'
+import { invoke } from '@tauri-apps/api/core'
+import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
 import type { SelectionInfo } from './editor-utils'
-import { copySelection } from './clipboard'
+import { copySelection, isTauri } from './clipboard'
+import type { ClipboardPayload } from './clipboard'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
 import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
+import { SettingsSheet } from './SettingsSheet'
+import { applyHotkeys } from './hotkeys'
+import { loadCloseBehavior, loadSaveDir } from './settings'
 
 type FileRef = { path: string; name: string }
 
@@ -35,6 +42,24 @@ function MagnifierIcon() {
   )
 }
 
+function ClipboardIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M5.5 3.5H4.2a1 1 0 0 0-1 1v8.3a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V4.5a1 1 0 0 0-1-1h-1.3" />
+      <rect x="5.5" y="2.2" width="5" height="2.6" rx="1" />
+    </svg>
+  )
+}
+
+function GearIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <circle cx="8" cy="8" r="2.2" />
+      <path d="M13.2 8a5.2 5.2 0 0 0-.1-1l1.2-.9-1.3-2.2-1.4.6a5.3 5.3 0 0 0-1.7-1L9.6 2H6.4l-.3 1.5a5.3 5.3 0 0 0-1.7 1l-1.4-.6L1.7 6l1.2.9a5.2 5.2 0 0 0 0 2l-1.2.9 1.3 2.2 1.4-.6a5.3 5.3 0 0 0 1.7 1l.3 1.5h3.2l.3-1.5a5.3 5.3 0 0 0 1.7-1l1.4.6 1.3-2.2-1.2-.9c.06-.33.1-.66.1-1Z" />
+    </svg>
+  )
+}
+
 function Notepad() {
   const [file, setFile] = useState<FileRef | null>(null)
   const [selection, setSelection] = useState<SelectionInfo>({ text: false, chars: 0, images: 0 })
@@ -45,9 +70,13 @@ function Notepad() {
   const [findQuery, setFindQuery] = useState('')
   const [findList, setFindList] = useState<SearchMatch[]>([])
   const [findIndex, setFindIndex] = useState(0)
+  const [settingsOpen, setSettingsOpen] = useState(false)
+  const [closePrompt, setClosePrompt] = useState(false)
 
   const editorRef = useRef<TiptapEditor | null>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
+  // 和编辑器内容比对来判断是否有未保存修改：编辑器就绪时也会触发一次 onChange
+  const savedHtmlRef = useRef('')
 
   const openFile = useCallback(async () => {
     try {
@@ -56,6 +85,7 @@ function Notepad() {
       if (!note || !editor) return
       editor.commands.setContent(note.content, { emitUpdate: true })
       editor.commands.focus()
+      savedHtmlRef.current = editor.getHTML()
       setFile({ path: note.path, name: note.name })
     } catch (error) {
       console.error('open failed', error)
@@ -65,24 +95,85 @@ function Notepad() {
 
   const saveFile = useCallback(async () => {
     const editor = editorRef.current
-    if (!editor) return
+    if (!editor) return false
+    const html = editor.getHTML()
     try {
       const path = await saveNoteFile(
-        editor.getHTML(),
+        html,
         file?.path ?? null,
         file?.name ?? DEFAULT_NAME,
+        loadSaveDir() || null,
       )
-      if (path) {
-        setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
-      }
+      if (!path) return false
+      savedHtmlRef.current = html
+      setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
+      return true
     } catch (error) {
       console.error('save failed', error)
       window.alert(`保存失败：${String(error)}`)
+      return false
     }
   }, [file?.path, file?.name])
 
+  const finishClose = useCallback(async () => {
+    try {
+      await invoke(loadCloseBehavior() === 'quit' ? 'quit_app' : 'hide_main')
+    } catch (error) {
+      console.error('close failed', error)
+    }
+  }, [])
+
+  // 拦截窗口关闭：有未保存内容先弹窗，没有就按设置隐藏或退出
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void getCurrentWebviewWindow()
+      .onCloseRequested(event => {
+        event.preventDefault()
+        const editor = editorRef.current
+        if (editor && editor.getHTML() !== savedHtmlRef.current) setClosePrompt(true)
+        else void finishClose()
+      })
+      .then(unlisten => {
+        stop = unlisten
+      })
+    return () => stop?.()
+  }, [finishClose])
+
+  const saveAndClose = async () => {
+    if (!(await saveFile())) return
+    setClosePrompt(false)
+    void finishClose()
+  }
+
+  const discardAndClose = () => {
+    setClosePrompt(false)
+    void finishClose()
+  }
+
   const handleReady = useCallback((editor: TiptapEditor | null) => {
     editorRef.current = editor
+    savedHtmlRef.current = editor?.getHTML() ?? ''
+  }, [])
+
+  useEffect(() => {
+    void applyHotkeys()
+  }, [])
+
+  // 从剪贴板面板点回便笺：直接插到当前光标处
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen<ClipboardPayload>('desknote-paste', event => {
+      const editor = editorRef.current
+      if (!editor) return
+      const content = event.payload.html || event.payload.text
+      if (!content) return
+      editor.chain().focus().insertContent(content).run()
+    }).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
   }, [])
 
   const runSearch = useCallback((value: string, index = 0) => {
@@ -385,6 +476,25 @@ function Notepad() {
           }
         />
         </div>
+        <Menu
+          className="top-menu"
+          aria-label="更多"
+          align="end"
+          items={[
+            {
+              label: '剪贴板',
+              icon: <ClipboardIcon />,
+              onSelect: () => {
+                if (isTauri()) void invoke('show_clipboard')
+              },
+            },
+            {
+              label: '设置',
+              icon: <GearIcon />,
+              onSelect: () => setSettingsOpen(true),
+            },
+          ]}
+        />
       </div>
 
       <ContextMenu
@@ -425,6 +535,34 @@ function Notepad() {
           {selectionLabel}
         </Glass>
       )}
+
+      <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} />
+
+      <Modal
+        open={closePrompt}
+        onOpenChange={open => {
+          if (!open) setClosePrompt(false)
+        }}
+        title="内容尚未保存"
+        size="md"
+        closeButton={false}
+        dismissible={false}
+        footer={
+          <>
+            <Button variant="glass" onClick={() => setClosePrompt(false)}>
+              取消
+            </Button>
+            <Button variant="glass" destructive onClick={discardAndClose}>
+              不保存
+            </Button>
+            <Button variant="filled" onClick={() => void saveAndClose()}>
+              保存并关闭
+            </Button>
+          </>
+        }
+      >
+        <p className="close-prompt-text">便笺里还有未保存的内容，要先保存吗？</p>
+      </Modal>
     </div>
   )
 }
