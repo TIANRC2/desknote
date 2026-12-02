@@ -268,9 +268,12 @@ input {
   align-items: center;
   gap: 6px;
   height: 36px;
+  /* 允许整条查找栏随窗口收缩 */
+  min-width: 0;
 }
 
 .find-bar .find-close-btn {
+  flex: none;
   --lg-control-size: 36px;
   animation: find-content 0.24s ease-out 0.14s both;
 }
@@ -280,8 +283,10 @@ input {
 }
 
 .find-field {
-  flex: none;
+  /* 窗口变窄时让位给右侧按钮，而不是顶出去盖住它们 */
+  flex: 0 1 auto;
   width: 280px;
+  min-width: 36px;
   overflow: hidden;
   animation: find-grow 0.4s cubic-bezier(0.2, 1.25, 0.25, 1);
   transform-origin: right center;
@@ -616,7 +621,7 @@ input {
   height: 100%;
   display: flex;
   flex-direction: column;
-  padding: 18px 16px 14px;
+  padding: 12px 14px 10px;
   background: transparent;
   /* 和 DWM 的窗口圆角一致，四角才不会露出窗口矩形 */
   border-radius: 8px;
@@ -715,39 +720,47 @@ input {
   cursor: nwse-resize;
 }
 
-.clip-head {
+/* 头部浮在列表上方，列表顶部柔化能一直升到按钮中线 */
+.clip-root > .clip-head {
+  position: absolute;
+  top: 12px;
+  left: 14px;
+  right: 14px;
+  z-index: 2;
   display: flex;
-  align-items: flex-start;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
-  padding: 0 2px 14px;
+  padding: 0 2px;
 }
 
 .clip-title {
   margin: 0;
-  font-size: 17px;
+  font-size: 14px;
   line-height: 1.25;
-  font-weight: 650;
-  letter-spacing: -0.012em;
+  font-weight: 600;
+  letter-spacing: -0.006em;
 }
 
 .clip-actions {
   display: flex;
   align-items: center;
-  gap: 6px;
+  gap: 4px;
 }
 
 .clip-scroll {
   flex: 1;
   min-height: 0;
-  margin: 0 -4px;
+  /* 上下都顶到窗口边缘，顶/底柔化带各贴一条边，效果对称 */
+  margin: -12px -4px -10px;
 }
 
 .clip-list {
   display: flex;
   flex-direction: column;
   gap: 7px;
-  padding: 2px 4px 8px;
+  /* 顶部让出浮动的头部；底部留白，最后一项能滚出悬浮的清空按钮 */
+  padding: 46px 4px 40px;
 }
 
 .clip-item {
@@ -870,18 +883,12 @@ input {
   vertical-align: baseline;
 }
 
-.clip-foot {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 10px;
-  padding: 12px 4px 0;
-}
-
-.clip-count {
-  font-size: 11px;
-  color: var(--ink-3);
-  font-variant-numeric: tabular-nums;
+/* 清空按钮浮在列表右下角，不占一条底栏；父选择器要压过上面的 relative 规则 */
+.clip-root > .clip-clear {
+  position: absolute;
+  right: 16px;
+  bottom: 12px;
+  z-index: 3;
 }
 
 /* 右下角的粘贴提示（独立小窗，整窗就是那块深色底） */

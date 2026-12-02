@@ -4,10 +4,9 @@ use tauri::{
     utils::config::WindowEffectsConfig, utils::WindowEffect, AppHandle, Emitter, Manager,
     PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
-use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SetForegroundWindow,
-    SetWindowLongPtrW, GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_TOOLWINDOW,
+    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW,
+    GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::hud;
@@ -22,7 +21,7 @@ static LAST_FOREIGN: Mutex<Option<(isize, u32)>> = Mutex::new(None);
 pub fn create(app: &AppHandle) {
     let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("剪贴板")
-        .inner_size(408.0, 560.0)
+        .inner_size(320.0, 360.0)
         .decorations(false)
         .transparent(true)
         .background_color(tauri::window::Color(0, 0, 0, 0))
@@ -90,9 +89,9 @@ pub fn show(app: &AppHandle) {
         None
     };
 
-    // 位置只在创建时摆一次：用户拖过之后再打开，还留在原处
+    // 位置只在创建时摆一次：用户拖过之后再打开，还留在原处。
+    // 不 set_focus：面板浮在其他窗口上，当前应用的输入和选中保持不变
     let _ = window.show();
-    let _ = window.set_focus();
     let _ = app.emit("desknote-stash", ());
 }
 
@@ -101,26 +100,21 @@ pub fn hide(app: &AppHandle) {
         return;
     };
     let _ = window.hide();
-
-    if let Some((hwnd, _)) = *TARGET.lock().unwrap() {
-        unsafe {
-            let _ = SetForegroundWindow(HWND(hwnd as *mut core::ffi::c_void));
-        }
-    }
 }
 
 pub fn take_target() -> Option<(isize, u32)> {
     TARGET.lock().unwrap().take()
 }
 
-// 不占 Alt+Tab，但可以正常点按
+// 不占 Alt+Tab，也不抢其他应用的焦点；点按和拖动照常可用
 fn hide_from_switcher(window: &WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else {
         return;
     };
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
-        let next = (style & !(WS_EX_APPWINDOW.0 as isize)) | WS_EX_TOOLWINDOW.0 as isize;
+        let next = (style & !(WS_EX_APPWINDOW.0 as isize))
+            | (WS_EX_TOOLWINDOW.0 | WS_EX_NOACTIVATE.0) as isize;
         SetWindowLongPtrW(hwnd, GWL_EXSTYLE, next);
     }
 }

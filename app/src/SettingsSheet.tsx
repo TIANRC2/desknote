@@ -1,13 +1,17 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, SegmentedControl, Sheet } from 'glisse'
+import { Button, SegmentedControl, Sheet, Switch } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
+import { emit } from '@tauri-apps/api/event'
+import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { isTauri } from './clipboard'
 import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
 import {
+  loadClipPin,
   loadCloseBehavior,
   loadSaveDir,
+  saveClipPin,
   saveCloseBehavior,
   saveSaveDir,
 } from './settings'
@@ -18,6 +22,7 @@ type Field = keyof Hotkeys
 const FIELDS: { key: Field; label: string; hint: string }[] = [
   { key: 'copy', label: '复制到剪贴板', hint: '在便笺里按下' },
   { key: 'paste', label: '粘贴到光标处', hint: '在其他窗口按下' },
+  { key: 'open', label: '打开剪贴栏', hint: '在任何窗口按下' },
 ]
 
 export function SettingsSheet({
@@ -32,6 +37,7 @@ export function SettingsSheet({
   const [error, setError] = useState('')
   const [version, setVersion] = useState('0.1.0')
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
+  const [clipPin, setClipPin] = useState(loadClipPin)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
   const [scroll, setScroll] = useState<{ scroller: HTMLElement; host: HTMLElement } | null>(null)
@@ -49,6 +55,7 @@ export function SettingsSheet({
     setRecording(null)
     setError('')
     setCloseBehavior(loadCloseBehavior())
+    setClipPin(loadClipPin())
     setSaveDir(loadSaveDir())
     setDirError('')
     if (isTauri()) {
@@ -73,9 +80,9 @@ export function SettingsSheet({
       const combo = keyCombo(event)
       if (!combo) return
 
-      const other = recording === 'copy' ? hotkeys.paste : hotkeys.copy
-      if (combo.toLowerCase() === other.toLowerCase()) {
-        setError('复制和粘贴不能用同一个快捷键')
+      const others = (Object.keys(hotkeys) as Field[]).filter(key => key !== recording)
+      if (others.some(key => hotkeys[key].toLowerCase() === combo.toLowerCase())) {
+        setError('快捷键不能和已有的重复')
         setRecording(null)
         return
       }
@@ -104,6 +111,19 @@ export function SettingsSheet({
       setDirError('')
     } catch (reason) {
       setDirError(String(reason))
+    }
+  }
+
+  const changeClipPin = async (value: boolean) => {
+    setClipPin(value)
+    saveClipPin(value)
+    if (!isTauri()) return
+    try {
+      const window = await WebviewWindow.getByLabel('clipboard')
+      await window?.setAlwaysOnTop(value)
+      await emit('desknote-clip-pin', value)
+    } catch (reason) {
+      console.error('clipboard pin failed', reason)
     }
   }
 
@@ -183,6 +203,27 @@ export function SettingsSheet({
                   setCloseBehavior(next)
                   saveCloseBehavior(next)
                 }}
+              />
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-group" aria-labelledby="settings-clip">
+          <h3 className="settings-group-title" id="settings-clip">
+            剪贴栏
+          </h3>
+          <div className="settings-rows">
+            <div className="settings-row">
+              <span className="settings-label">
+                默认置顶
+                <span className="settings-hint">打开时浮在其他窗口上面</span>
+              </span>
+              <Switch
+                size="sm"
+                data-lg-no-drag
+                checked={clipPin}
+                onCheckedChange={value => void changeClipPin(value)}
+                aria-label="剪贴栏默认置顶"
               />
             </div>
           </div>

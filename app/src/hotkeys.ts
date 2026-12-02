@@ -3,16 +3,19 @@ import { isTauri } from './clipboard'
 
 export const DEFAULT_COPY = 'Ctrl+Alt+Shift+C'
 export const DEFAULT_PASTE = 'Ctrl+Alt+Shift+V'
+export const DEFAULT_OPEN = 'Ctrl+Alt+Shift+B'
 
 const COPY_KEY = 'desknote.hotkey.copy'
 const PASTE_KEY = 'desknote.hotkey.paste'
+const OPEN_KEY = 'desknote.hotkey.open'
 
-export type Hotkeys = { copy: string; paste: string }
+export type Hotkeys = { copy: string; paste: string; open: string }
 
 export function loadHotkeys(): Hotkeys {
   return {
     copy: localStorage.getItem(COPY_KEY) || DEFAULT_COPY,
     paste: localStorage.getItem(PASTE_KEY) || DEFAULT_PASTE,
+    open: localStorage.getItem(OPEN_KEY) || DEFAULT_OPEN,
   }
 }
 
@@ -20,6 +23,7 @@ export async function saveHotkeys(hotkeys: Hotkeys) {
   if (isTauri()) await invoke('set_hotkeys', hotkeys)
   localStorage.setItem(COPY_KEY, hotkeys.copy)
   localStorage.setItem(PASTE_KEY, hotkeys.paste)
+  localStorage.setItem(OPEN_KEY, hotkeys.open)
 }
 
 export async function applyHotkeys() {

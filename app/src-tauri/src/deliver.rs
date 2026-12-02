@@ -22,13 +22,15 @@ use crate::panel;
 
 const COPY_ID: i32 = 0x0D5C;
 const PASTE_ID: i32 = 0x0D5D;
+const OPEN_ID: i32 = 0x0D5E;
 const DEFAULT_COPY: &str = "Ctrl+Alt+Shift+C";
 const DEFAULT_PASTE: &str = "Ctrl+Alt+Shift+V";
+const DEFAULT_OPEN: &str = "Ctrl+Alt+Shift+B";
 const LIMIT: usize = 5;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
-static DESIRED: Mutex<Option<(String, String)>> = Mutex::new(None);
+static DESIRED: Mutex<Option<(String, String, String)>> = Mutex::new(None);
 
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Payload {
@@ -154,29 +156,39 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
     result
 }
 
-pub fn set_hotkeys(copy: String, paste: String) -> Result<(), String> {
-    let copy = copy.trim().to_string();
-    let paste = paste.trim().to_string();
+pub fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), String> {
+    let values = [
+        copy.trim().to_string(),
+        paste.trim().to_string(),
+        open.trim().to_string(),
+    ];
 
-    if parse_hotkey(&copy).is_none() {
-        return Err(format!("无法识别快捷键：{copy}"));
+    for value in &values {
+        if parse_hotkey(value).is_none() {
+            return Err(format!("无法识别快捷键：{value}"));
+        }
     }
-    if parse_hotkey(&paste).is_none() {
-        return Err(format!("无法识别快捷键：{paste}"));
-    }
-    if copy.eq_ignore_ascii_case(&paste) {
-        return Err("复制和粘贴不能用同一个快捷键".to_string());
+    for i in 0..values.len() {
+        for j in i + 1..values.len() {
+            if values[i].eq_ignore_ascii_case(&values[j]) {
+                return Err("快捷键不能重复".to_string());
+            }
+        }
     }
 
-    *DESIRED.lock().unwrap() = Some((copy, paste));
+    *DESIRED.lock().unwrap() = Some((values[0].clone(), values[1].clone(), values[2].clone()));
     Ok(())
 }
 
 pub fn listen(app: AppHandle) {
-    *DESIRED.lock().unwrap() = Some((DEFAULT_COPY.to_string(), DEFAULT_PASTE.to_string()));
+    *DESIRED.lock().unwrap() = Some((
+        DEFAULT_COPY.to_string(),
+        DEFAULT_PASTE.to_string(),
+        DEFAULT_OPEN.to_string(),
+    ));
 
     std::thread::spawn(move || {
-        let mut registered: Option<(String, String)> = None;
+        let mut registered: Option<(String, String, String)> = None;
 
         loop {
             panel::observe_foreground();
@@ -187,18 +199,28 @@ pub fn listen(app: AppHandle) {
                     unsafe {
                         let _ = UnregisterHotKey(None, COPY_ID);
                         let _ = UnregisterHotKey(None, PASTE_ID);
+                        let _ = UnregisterHotKey(None, OPEN_ID);
                     }
 
                     let copy_ok = register_hotkey(&desired.0, COPY_ID);
                     let paste_ok = register_hotkey(&desired.1, PASTE_ID);
+                    let open_ok = register_hotkey(&desired.2, OPEN_ID);
                     if !copy_ok {
                         log::error!("复制快捷键 {} 注册失败，可能已被占用", desired.0);
                         hud::status(&app, &format!("复制快捷键 {} 注册失败", desired.0));
                     } else if !paste_ok {
                         log::error!("粘贴快捷键 {} 注册失败，可能已被占用", desired.1);
                         hud::status(&app, &format!("粘贴快捷键 {} 注册失败", desired.1));
+                    } else if !open_ok {
+                        log::error!("打开剪贴栏快捷键 {} 注册失败，可能已被占用", desired.2);
+                        hud::status(&app, &format!("打开剪贴栏快捷键 {} 注册失败", desired.2));
                     } else {
-                        log::info!("快捷键已更新：{} / {}", desired.0, desired.1);
+                        log::info!(
+                            "快捷键已更新：{} / {} / {}",
+                            desired.0,
+                            desired.1,
+                            desired.2
+                        );
                     }
                     registered = Some(desired);
                 }
@@ -214,6 +236,8 @@ pub fn listen(app: AppHandle) {
                         on_copy(&app);
                     } else if msg.wParam.0 == PASTE_ID as usize {
                         on_paste(&app);
+                    } else if msg.wParam.0 == OPEN_ID as usize {
+                        on_open(&app);
                     }
                 }
             }
@@ -237,6 +261,10 @@ fn on_copy(app: &AppHandle) {
     }
     let _ = app.emit("desknote-copy", ());
     hud::status(app, "已复制，去目标窗口按粘贴键");
+}
+
+fn on_open(app: &AppHandle) {
+    panel::show(app);
 }
 
 fn on_paste(app: &AppHandle) {

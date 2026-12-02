@@ -5,6 +5,7 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Button, Glass, ScrollArea } from 'glisse'
 import { isTauri } from './clipboard'
 import { loadHotkeys } from './hotkeys'
+import { loadClipPin } from './settings'
 import { SpringScrollbar } from './SpringScrollbar'
 
 type StashItem = {
@@ -72,7 +73,7 @@ function Keys({ value }: { value: string }) {
 export function ClipboardWindow() {
   const [items, setItems] = useState<StashItem[]>([])
   const [busy, setBusy] = useState(false)
-  const [pinned, setPinned] = useState(true)
+  const [pinned, setPinned] = useState(loadClipPin)
   const [scroll, setScroll] = useState<{ scroller: HTMLElement; host: HTMLElement } | null>(null)
 
   // ScrollArea 的 ref 就是滚动视图，外层是放滚动条的定位容器
@@ -96,25 +97,29 @@ export function ClipboardWindow() {
 
     let stop: (() => void) | undefined
     if (isTauri()) {
-      void listen('desknote-stash', () => void refresh()).then(unlisten => {
-        stop = unlisten
-      })
+      // 窗口只创建一次，默认置顶在这里应用到已存在的窗口上
+      void getCurrentWindow().setAlwaysOnTop(loadClipPin())
+      void listen('desknote-stash', () => void refresh())
+        .then(unlisten => {
+          stop = unlisten
+        })
     }
 
     return () => stop?.()
   }, [refresh])
 
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen<boolean>('desknote-clip-pin', event => setPinned(event.payload)).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [])
+
   const hide = useCallback(() => {
     if (isTauri()) void invoke('hide_clipboard')
   }, [])
-
-  useEffect(() => {
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'Escape') hide()
-    }
-    window.addEventListener('keydown', onKey)
-    return () => window.removeEventListener('keydown', onKey)
-  }, [hide])
 
   const paste = async (id: number) => {
     if (busy || !isTauri()) return
@@ -188,11 +193,12 @@ export function ClipboardWindow() {
             onClick={() => void togglePin()}
             icon={<PinIcon />}
           />
-          <Button size="md" aria-label="关闭剪贴板" title="关闭 (Esc)" onClick={hide} icon={<CrossIcon />} />
+          <Button size="sm" aria-label="关闭剪贴板" title="关闭" onClick={hide} icon={<CrossIcon />} />
         </div>
       </header>
 
-      <ScrollArea ref={trackScroll} className="clip-scroll">
+      {/* foot 与顶部的默认柔化深度一致，滚动内容在底部同样淡出 */}
+      <ScrollArea ref={trackScroll} foot={24} className="clip-scroll">
         {items.length ? (
           <div className="clip-list">
             {items.map(item => (
@@ -241,12 +247,11 @@ export function ClipboardWindow() {
         />
       ) : null}
 
-      <footer className="clip-foot">
-        <span className="clip-count">{items.length ? `${items.length} 项` : '空'}</span>
+      <div className="clip-clear">
         <Button size="sm" destructive disabled={!items.length} onClick={() => void clear()}>
           清空
         </Button>
-      </footer>
+      </div>
     </div>
   )
 }

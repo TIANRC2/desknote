@@ -177,8 +177,8 @@ fn clear_stash(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn set_hotkeys(copy: String, paste: String) -> Result<(), String> {
-    deliver::set_hotkeys(copy, paste)
+fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), String> {
+    deliver::set_hotkeys(copy, paste, open)
 }
 
 #[tauri::command]
@@ -280,6 +280,8 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        // 第二个实例只把已有的便笺叫到前面；否则快捷键和剪贴板会分属不同进程
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
         .manage(deliver::Stash::default())
         .setup(|app| {
             if cfg!(debug_assertions) {
