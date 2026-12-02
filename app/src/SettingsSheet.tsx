@@ -50,9 +50,10 @@ export function SettingsSheet({
   }, [])
 
   useEffect(() => {
+    // 关闭面板时也要结束录制，否则全局热键会一直停着
+    setRecording(null)
     if (!open) return
     setHotkeys(loadHotkeys())
-    setRecording(null)
     setError('')
     setCloseBehavior(loadCloseBehavior())
     setClipPin(loadClipPin())
@@ -64,6 +65,15 @@ export function SettingsSheet({
         .catch(() => {})
     }
   }, [open])
+
+  // 录制时先停掉全局热键，否则按下的组合会直接触发对应动作
+  useEffect(() => {
+    if (!isTauri()) return
+    void invoke('pause_hotkeys', { paused: recording !== null }).catch(() => {})
+    return () => {
+      if (recording !== null) void invoke('pause_hotkeys', { paused: false }).catch(() => {})
+    }
+  }, [recording])
 
   useEffect(() => {
     if (!recording) return
@@ -219,7 +229,6 @@ export function SettingsSheet({
                 <span className="settings-hint">打开时浮在其他窗口上面</span>
               </span>
               <Switch
-                size="sm"
                 data-lg-no-drag
                 checked={clipPin}
                 onCheckedChange={value => void changeClipPin(value)}

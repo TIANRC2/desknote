@@ -182,6 +182,11 @@ fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), String> 
 }
 
 #[tauri::command]
+fn pause_hotkeys(paused: bool) {
+    deliver::set_paused(paused);
+}
+
+#[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     app.exit(0);
 }
@@ -309,6 +314,7 @@ pub fn run() {
             paste_stash,
             clear_stash,
             set_hotkeys,
+            pause_hotkeys,
             quit_app,
             hide_main,
             app_version,

@@ -30,6 +30,7 @@ const LIMIT: usize = 5;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static PAUSED: AtomicBool = AtomicBool::new(false);
 static DESIRED: Mutex<Option<(String, String, String)>> = Mutex::new(None);
 
 #[derive(Clone, Default, PartialEq, Serialize)]
@@ -180,6 +181,11 @@ pub fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), Stri
     Ok(())
 }
 
+// 设置里录制快捷键时暂停全局热键，否则按下的组合会直接触发对应动作
+pub fn set_paused(paused: bool) {
+    PAUSED.store(paused, Ordering::SeqCst);
+}
+
 pub fn listen(app: AppHandle) {
     *DESIRED.lock().unwrap() = Some((
         DEFAULT_COPY.to_string(),
@@ -193,15 +199,21 @@ pub fn listen(app: AppHandle) {
         loop {
             panel::observe_foreground();
 
-            let desired = DESIRED.lock().unwrap().clone();
-            if let Some(desired) = desired {
-                if registered.as_ref() != Some(&desired) {
-                    unsafe {
-                        let _ = UnregisterHotKey(None, COPY_ID);
-                        let _ = UnregisterHotKey(None, PASTE_ID);
-                        let _ = UnregisterHotKey(None, OPEN_ID);
-                    }
+            let desired = if PAUSED.load(Ordering::SeqCst) {
+                None
+            } else {
+                DESIRED.lock().unwrap().clone()
+            };
 
+            if registered != desired {
+                unsafe {
+                    let _ = UnregisterHotKey(None, COPY_ID);
+                    let _ = UnregisterHotKey(None, PASTE_ID);
+                    let _ = UnregisterHotKey(None, OPEN_ID);
+                }
+                registered = None;
+
+                if let Some(desired) = desired {
                     let copy_ok = register_hotkey(&desired.0, COPY_ID);
                     let paste_ok = register_hotkey(&desired.1, PASTE_ID);
                     let open_ok = register_hotkey(&desired.2, OPEN_ID);
@@ -229,7 +241,7 @@ pub fn listen(app: AppHandle) {
             let mut msg = MSG::default();
             unsafe {
                 while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
-                    if msg.message != WM_HOTKEY {
+                    if msg.message != WM_HOTKEY || PAUSED.load(Ordering::SeqCst) {
                         continue;
                     }
                     if msg.wParam.0 == COPY_ID as usize {
