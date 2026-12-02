@@ -4,8 +4,6 @@
 
 不做：图片管理器、富文本排版工具、聊天客户端、笔记库。
 
-这是设计稿 [../preview.html](../preview.html) 的实现；实现中图片已改为行内缩略图。设计说明见 [../design.md](../design.md)。
-
 ## 直接运行
 
 ```
@@ -24,8 +22,8 @@ src-tauri/target/release/desknote.exe
 - `Ctrl+A` 全选。
 - `Ctrl+C` 或右键「复制」；**没有提示、不弹窗**。
 - 框选的文字 + 图片会一起复制；只用 Ctrl/Shift 选的图片不带文字。
-- 标题栏右侧可以开关自动换行、调整缩放。
-- 单篇便笺；500 ms 自动保存到本地 IndexedDB，没有保存按钮。
+- 标题栏可以调整缩放、打开查找和设置。
+- `Ctrl+S` / `Ctrl+O` 保存 / 打开本地 HTML 便笺。
 
 ## 快捷键
 
@@ -33,6 +31,7 @@ src-tauri/target/release/desknote.exe
 | --- | --- |
 | `Ctrl+滚轮` / `Ctrl+=` / `Ctrl+-` | 缩放正文 |
 | `Ctrl+0` | 缩放回 100% |
+| `Ctrl+S` / `Ctrl+O` | 保存 / 打开 HTML 便笺 |
 | `Ctrl+F` | 打开查找；`Enter` 下一个，`Shift+Enter` 上一个，`Esc` 关闭 |
 | `Shift+Enter` | 段内软换行（不产生新段落） |
 | `Ctrl+Z` / `Ctrl+Shift+Z` 或 `Ctrl+Y` | 撤销 / 重做 |
@@ -70,7 +69,7 @@ npm run tauri -- build --no-bundle
 
 关键文件：
 
-- `src/App.tsx` — 标题栏、状态栏、右键菜单、自动保存
+- `src/App.tsx` — 工具栏、查找、设置入口、保存提示
 - `src/Editor.tsx` — Tiptap、图片粘贴/拖入、Ctrl+A、复制拦截
 - `src/extensions.ts` — 图片节点视图、选区覆盖图片的高亮
 - `src/clipboard.ts` — 选区序列化；Tauri `copy_selection`
