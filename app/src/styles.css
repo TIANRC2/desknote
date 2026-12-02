@@ -194,7 +194,7 @@ input {
   background: #f4f4f6;
   box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
   transition: box-shadow 0.15s ease;
-  cursor: default;
+  cursor: pointer;
 }
 
 .ProseMirror .image-node img {
@@ -219,6 +219,47 @@ input {
   border-radius: 6px;
   background: rgba(11, 99, 246, 0.12);
   pointer-events: none;
+}
+
+/* click a thumbnail to open the image and look at it */
+.image-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 32px;
+  background: rgba(0, 0, 0, 0.72);
+  cursor: default;
+  outline: none;
+  animation: preview-in 0.12s ease-out;
+}
+
+.image-preview img {
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 4px;
+  box-shadow: 0 12px 40px rgba(0, 0, 0, 0.35);
+  cursor: grab;
+  user-select: none;
+  will-change: transform;
+}
+
+.image-preview img:active {
+  cursor: grabbing;
+}
+
+/* 查看图片时按钮沿用便笺顶栏的排布：关闭占“更多”的位置，红色区分 */
+.image-preview-bar .image-preview-close {
+  flex: none;
+  pointer-events: auto;
+}
+
+@keyframes preview-in {
+  from {
+    opacity: 0;
+  }
 }
 
 /* what's selected, floating at the page's foot */

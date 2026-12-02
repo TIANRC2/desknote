@@ -93,5 +93,24 @@ cargo test -- --ignored   # 真实写系统剪贴板，会覆盖当前剪贴板
 
 - 仅 Windows；macOS 需要另写 `NSPasteboard` 多文件实现。
 - 便笺保存为单个 HTML 文件，不是笔记库；没有账号、同步或 Markdown。
-- 图片以 data URI 存进文档，导入时长边限制 2000 px；图片多了文件会变大。
+- 图片以 data URI 原样存进文档，不压缩；图片多了文件会变大。
 - 设置存放在浏览器 `localStorage`；清除应用数据会丢失快捷键、保存目录等设置。
+
+## 发布与更新
+
+应用启动时静默检查 GitHub Releases 上的 `latest.json`，有新版本就下载安装，下次启动生效。
+
+发布流程：
+
+1. 改 `app/src-tauri/tauri.conf.json` 和 `app/src-tauri/Cargo.toml` 的版本号。
+2. 提交后打 tag 并推送：`git tag v0.2.0`、`git push origin v0.2.0`。
+3. GitHub Actions（`.github/workflows/release.yml`）在 `windows-latest` 上构建 NSIS 安装包和更新包，生成 `latest.json` 并发布 Release。
+
+仓库 Secrets 需要 `TAURI_SIGNING_PRIVATE_KEY`，内容是 `tauri signer generate` 生成的私钥（本机在 `%USERPROFILE%\.tauri\desknote.key`）。私钥丢了就无法再给已安装的版本推送更新，务必备份。
+
+本地构建安装包也要带上私钥，否则 `createUpdaterArtifacts` 会报错：
+
+```powershell
+$env:TAURI_SIGNING_PRIVATE_KEY = Get-Content "$env:USERPROFILE\.tauri\desknote.key" -Raw
+npm run tauri -- build
+```

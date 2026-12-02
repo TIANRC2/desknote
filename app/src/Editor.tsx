@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import type { CSSProperties } from 'react'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
+import { Button } from 'glisse'
 import {
   SelectableImage,
   SelectedImages,
@@ -60,6 +61,12 @@ export function Editor({
   const onChangeRef = useRef(onChange)
   const onSelectionRef = useRef(onSelection)
   const onFocusChangeRef = useRef(onFocusChange)
+  const [previewSrc, setPreviewSrc] = useState<string | null>(null)
+
+  const closePreview = useCallback(() => {
+    setPreviewSrc(null)
+    editorRef.current?.commands.focus()
+  }, [])
 
   onReadyRef.current = onReady
   onChangeRef.current = onChange
@@ -308,6 +315,8 @@ export function Editor({
       if (event.button !== 0) return
 
       const target = event.target as HTMLElement
+      // 大图浮层盖在编辑区上面，别让它触发编辑器的点击/选字逻辑
+      if (target.closest('.image-preview')) return
       const imageEl = target.closest('.image-node') as HTMLElement | null
       const startedOnText = !!target.closest('p') && !imageEl
 
@@ -359,8 +368,12 @@ export function Editor({
               if (event.ctrlKey || event.metaKey || event.shiftKey) {
                 applyImageClick(pos, event)
               } else {
-                // 图片行先当普通一行：单击只放光标，不选中图片
+                // 单击缩略图查看大图，光标留在点击处，关掉浮层后接着编辑
                 placeCaret(start.x, start.y)
+                setPreviewSrc(
+                  (imageEl.querySelector('img') as HTMLImageElement | null)?.src ??
+                    null,
+                )
               }
             }
           } else if (!startedOnText) {
@@ -408,6 +421,140 @@ export function Editor({
     >
       <div className="editor-page">
         <EditorContent editor={editor} />
+      </div>
+
+      {previewSrc && <ImageViewer src={previewSrc} onClose={closePreview} />}
+    </div>
+  )
+}
+
+const MIN_SCALE = 0.25
+const MAX_SCALE = 8
+const clampScale = (value: number) =>
+  Math.min(MAX_SCALE, Math.max(MIN_SCALE, value))
+
+function ImageViewer({ src, onClose }: { src: string; onClose: () => void }) {
+  const [scale, setScale] = useState(1)
+  const [offset, setOffset] = useState({ x: 0, y: 0 })
+  const overlayRef = useRef<HTMLDivElement>(null)
+  const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(
+    null,
+  )
+
+  useEffect(() => {
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key !== 'Escape') return
+      event.preventDefault()
+      event.stopPropagation()
+      onClose()
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [onClose])
+
+  // React 的 onWheel 是 passive 的，preventDefault 拦不住，自己挂原生监听
+  useEffect(() => {
+    const el = overlayRef.current
+    if (!el) return
+    const onWheel = (event: WheelEvent) => {
+      event.preventDefault()
+      event.stopPropagation()
+      setScale(value => clampScale(value * (event.deltaY < 0 ? 1.1 : 1 / 1.1)))
+    }
+    el.addEventListener('wheel', onWheel, { passive: false })
+    return () => el.removeEventListener('wheel', onWheel)
+  }, [])
+
+  return (
+    <div
+      ref={overlayRef}
+      className="image-preview"
+      role="dialog"
+      aria-modal="true"
+      aria-label="查看图片"
+      tabIndex={-1}
+      autoFocus
+      onClick={event => {
+        // 点背景才收起，图片本身是“正在查看”的对象
+        if (event.target === event.currentTarget) onClose()
+      }}
+      onMouseDown={event => {
+        if (event.button !== 0 || !(event.target instanceof HTMLImageElement)) return
+        dragRef.current = {
+          x: event.clientX,
+          y: event.clientY,
+          ox: offset.x,
+          oy: offset.y,
+        }
+        event.preventDefault()
+      }}
+      onMouseMove={event => {
+        const drag = dragRef.current
+        if (!drag) return
+        if (!(event.buttons & 1)) {
+          dragRef.current = null
+          return
+        }
+        setOffset({
+          x: drag.ox + event.clientX - drag.x,
+          y: drag.oy + event.clientY - drag.y,
+        })
+      }}
+      onMouseUp={() => {
+        dragRef.current = null
+      }}
+      onMouseLeave={() => {
+        dragRef.current = null
+      }}
+    >
+      <img
+        src={src}
+        alt=""
+        draggable={false}
+        style={{
+          transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+        }}
+      />
+      {/* 直接复用顶栏的排布和按钮尺寸，位置和便笺里的完全一致 */}
+      <div className="topbar image-preview-bar">
+        <div className="top-toolbar" />
+        <div className="zoom-cluster">
+          <Button
+            size="md"
+            aria-label="缩小"
+            title="缩小"
+            onClick={() => setScale(value => clampScale(value / 1.1))}
+            icon={
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M3.5 8h9" />
+              </svg>
+            }
+          />
+          <Button
+            size="md"
+            aria-label="放大"
+            title="放大"
+            onClick={() => setScale(value => clampScale(value * 1.1))}
+            icon={
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M3.5 8h9M8 3.5v9" />
+              </svg>
+            }
+          />
+        </div>
+        <Button
+          className="image-preview-close"
+          variant="filled"
+          tint="rgba(255, 59, 48, 0.75)"
+          aria-label="关闭"
+          title="关闭 (Esc)"
+          onClick={onClose}
+          icon={
+            <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
+              <path d="m4 4 8 8M12 4l-8 8" />
+            </svg>
+          }
+        />
       </div>
     </div>
   )
