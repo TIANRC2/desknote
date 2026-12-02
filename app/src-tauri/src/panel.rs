@@ -1,12 +1,18 @@
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
 
 use tauri::{
     utils::config::WindowEffectsConfig, utils::WindowEffect, AppHandle, Emitter, Manager,
     PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
+use windows::Win32::Graphics::Gdi::ClientToScreen;
+use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
+use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowLongPtrW, GetWindowThreadProcessId, SetWindowLongPtrW,
-    GWL_EXSTYLE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
+    GetWindowThreadProcessId, SetWindowLongPtrW, GUITHREADINFO, GWL_EXSTYLE, MA_NOACTIVATE,
+    WM_MOUSEACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
 use crate::hud;
@@ -17,6 +23,12 @@ const LABEL: &str = "clipboard";
 static TARGET: Mutex<Option<(isize, u32)>> = Mutex::new(None);
 // 最近一个别的程序的焦点窗口：从便笺菜单打开面板时，焦点已经在自身上了
 static LAST_FOREIGN: Mutex<Option<(isize, u32)>> = Mutex::new(None);
+
+static HWND_VALUE: AtomicIsize = AtomicIsize::new(0);
+static SHOWN: AtomicBool = AtomicBool::new(false);
+static MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
+// 呼出时前台窗口的进程；它变了就说明用户去了别处
+static ANCHOR_PID: AtomicU32 = AtomicU32::new(0);
 
 pub fn create(app: &AppHandle) {
     let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
@@ -32,6 +44,8 @@ pub fn create(app: &AppHandle) {
         .always_on_top(true)
         .skip_taskbar(true)
         .focused(false)
+        // 创建时就是不可激活窗口；事后补 WS_EX_NOACTIVATE 不会重新注册激活行为
+        .focusable(false)
         .resizable(true)
         .min_inner_size(320.0, 360.0)
         .shadow(true)
@@ -42,10 +56,31 @@ pub fn create(app: &AppHandle) {
         Ok(window) => {
             hide_from_switcher(&window);
             hud::round_corners(&window);
+            if let Ok(hwnd) = window.hwnd() {
+                HWND_VALUE.store(hwnd.0 as isize, Ordering::Relaxed);
+                unsafe {
+                    let _ = SetWindowSubclass(hwnd, Some(no_activate), 1, 0);
+                }
+            }
             place(&window);
         }
         Err(error) => log::error!("剪贴板窗口创建失败: {error}"),
     }
+}
+
+// 鼠标点击只落到面板上，不激活窗口、不把键盘焦点从原来的应用抢走
+unsafe extern "system" fn no_activate(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    if msg == WM_MOUSEACTIVATE {
+        return LRESULT(MA_NOACTIVATE as isize);
+    }
+    unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) }
 }
 
 // 在后台循环里一直记着最近的焦点窗口，供从便笺菜单打开面板时投递
@@ -75,10 +110,9 @@ pub fn show(app: &AppHandle) {
 
     let foreground = unsafe { GetForegroundWindow() };
     let mut pid = 0u32;
+    let mut thread = 0u32;
     if !foreground.0.is_null() {
-        unsafe {
-            GetWindowThreadProcessId(foreground, Some(&mut pid as *mut u32));
-        }
+        thread = unsafe { GetWindowThreadProcessId(foreground, Some(&mut pid as *mut u32)) };
     }
     // 焦点在自己身上（从便笺菜单打开）时，投递给上一个别的程序
     *TARGET.lock().unwrap() = if pid == std::process::id() {
@@ -88,10 +122,17 @@ pub fn show(app: &AppHandle) {
     } else {
         None
     };
+    ANCHOR_PID.store(pid, Ordering::Relaxed);
 
-    // 位置只在创建时摆一次：用户拖过之后再打开，还留在原处。
+    // 贴着输入光标弹出；拿不到光标（浏览器/UWP 自绘光标）就退到鼠标位置
+    if let Some(anchor) = caret_point(thread).or_else(cursor_point) {
+        place_at(&window, anchor);
+    }
+
     // 不 set_focus：面板浮在其他窗口上，当前应用的输入和选中保持不变
     let _ = window.show();
+    SHOWN.store(true, Ordering::Relaxed);
+    MOUSE_DOWN.store(false, Ordering::Relaxed);
     let _ = app.emit("desknote-stash", ());
 }
 
@@ -100,6 +141,56 @@ pub fn hide(app: &AppHandle) {
         return;
     };
     let _ = window.hide();
+    SHOWN.store(false, Ordering::Relaxed);
+}
+
+pub fn is_shown() -> bool {
+    SHOWN.load(Ordering::Relaxed)
+}
+
+// 面板可见时，点面板外或前台窗口变了就收起（Win+V 的行为）
+pub fn poll_dismiss(app: &AppHandle) {
+    if !SHOWN.load(Ordering::Relaxed) {
+        MOUSE_DOWN.store(false, Ordering::Relaxed);
+        return;
+    }
+
+    let anchor = ANCHOR_PID.load(Ordering::Relaxed);
+    let foreground = crate::deliver::foreground_pid();
+    if anchor != 0
+        && foreground != 0
+        && foreground != std::process::id()
+        && foreground != anchor
+    {
+        hide(app);
+        return;
+    }
+
+    let down = unsafe {
+        GetAsyncKeyState(VK_LBUTTON.0 as i32) < 0 || GetAsyncKeyState(VK_RBUTTON.0 as i32) < 0
+    };
+    if !MOUSE_DOWN.swap(down, Ordering::Relaxed) && down {
+        let hwnd = HWND(HWND_VALUE.load(Ordering::Relaxed) as *mut core::ffi::c_void);
+        if hwnd.0.is_null() {
+            return;
+        }
+        let mut point = POINT::default();
+        let mut rect = RECT::default();
+        unsafe {
+            let _ = GetCursorPos(&mut point);
+            let _ = GetWindowRect(hwnd, &mut rect);
+        }
+        if outside(rect, point) {
+            hide(app);
+        }
+    }
+}
+
+fn outside(rect: RECT, point: POINT) -> bool {
+    point.x < rect.left
+        || point.x >= rect.right
+        || point.y < rect.top
+        || point.y >= rect.bottom
 }
 
 pub fn take_target() -> Option<(isize, u32)> {
@@ -119,6 +210,75 @@ fn hide_from_switcher(window: &WebviewWindow) {
     }
 }
 
+// 前台线程的标准 Win32 光标：rcCaret 是窗口客户区坐标，转成屏幕坐标
+fn caret_point(thread: u32) -> Option<POINT> {
+    if thread == 0 {
+        return None;
+    }
+    let mut info = GUITHREADINFO {
+        cbSize: std::mem::size_of::<GUITHREADINFO>() as u32,
+        ..Default::default()
+    };
+    if unsafe { GetGUIThreadInfo(thread, &mut info) }.is_err()
+        || info.hwndCaret.0.is_null()
+        || (info.rcCaret.right == 0 && info.rcCaret.bottom == 0)
+    {
+        return None;
+    }
+    let mut point = POINT {
+        x: info.rcCaret.right,
+        y: info.rcCaret.bottom,
+    };
+    unsafe { ClientToScreen(info.hwndCaret, &mut point) }
+        .as_bool()
+        .then_some(point)
+}
+
+fn cursor_point() -> Option<POINT> {
+    let mut point = POINT::default();
+    unsafe { GetCursorPos(&mut point) }.is_ok().then_some(point)
+}
+
+// 光标下方放不下就翻到上方，再夹进当前显示器的工作区
+fn place_at(window: &WebviewWindow, point: POINT) {
+    let Ok(size) = window.outer_size() else {
+        return;
+    };
+    let Ok(Some(monitor)) = window.monitor_from_point(point.x as f64, point.y as f64) else {
+        return;
+    };
+    let area = monitor.work_area();
+    let (left, top) = anchored(
+        point,
+        size.width as i32,
+        size.height as i32,
+        area.position.x,
+        area.position.y,
+        area.position.x + area.size.width as i32,
+        area.position.y + area.size.height as i32,
+    );
+    let _ = window.set_position(PhysicalPosition::new(left, top));
+}
+
+fn anchored(
+    point: POINT,
+    width: i32,
+    height: i32,
+    left_bound: i32,
+    top_bound: i32,
+    right_bound: i32,
+    bottom_bound: i32,
+) -> (i32, i32) {
+    let gap = 8;
+    let mut top = point.y + gap;
+    if top + height > bottom_bound {
+        top = point.y - height - gap;
+    }
+    let left = point.x.min(right_bound - width).max(left_bound);
+    let top = top.min(bottom_bound - height).max(top_bound);
+    (left, top)
+}
+
 fn place(window: &WebviewWindow) {
     let Ok(Some(monitor)) = window.primary_monitor() else {
         return;
@@ -132,4 +292,49 @@ fn place(window: &WebviewWindow) {
         origin.x + area.width as i32 - size.width as i32 - 48,
         origin.y + (area.height as i32 - size.height as i32) / 2,
     ));
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{anchored, outside};
+    use windows::Win32::Foundation::{POINT, RECT};
+
+    #[test]
+    fn point_outside_panel_is_dismissed() {
+        let rect = RECT {
+            left: 10,
+            top: 20,
+            right: 110,
+            bottom: 220,
+        };
+        assert!(!outside(rect, POINT { x: 10, y: 20 }));
+        assert!(!outside(rect, POINT { x: 109, y: 219 }));
+        assert!(outside(rect, POINT { x: 9, y: 20 }));
+        assert!(outside(rect, POINT { x: 110, y: 20 }));
+        assert!(outside(rect, POINT { x: 10, y: 220 }));
+    }
+
+    #[test]
+    fn caret_panel_flips_and_clamps() {
+        // 光标下方放得下：贴着光标往下弹
+        assert_eq!(
+            anchored(POINT { x: 100, y: 100 }, 320, 360, 0, 0, 1920, 1080),
+            (100, 108)
+        );
+        // 下方放不下：翻到光标上方
+        assert_eq!(
+            anchored(POINT { x: 100, y: 900 }, 320, 360, 0, 0, 1920, 1080),
+            (100, 532)
+        );
+        // 右侧放不下：往左夹回工作区
+        assert_eq!(
+            anchored(POINT { x: 1900, y: 100 }, 320, 360, 0, 0, 1920, 1080),
+            (1600, 108)
+        );
+        // 左上角越界：夹到工作区原点
+        assert_eq!(
+            anchored(POINT { x: -10, y: -10 }, 320, 360, 0, 0, 1920, 1080),
+            (0, 0)
+        );
+    }
 }

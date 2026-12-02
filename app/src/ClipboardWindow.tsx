@@ -5,7 +5,6 @@ import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Button, Glass, ScrollArea } from 'glisse'
 import { isTauri } from './clipboard'
 import { loadHotkeys } from './hotkeys'
-import { loadClipPin } from './settings'
 import { SpringScrollbar } from './SpringScrollbar'
 
 type StashItem = {
@@ -35,10 +34,15 @@ function CrossIcon() {
   )
 }
 
-function PinIcon() {
+function GripIcon() {
   return (
-    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M6 2.5h4M7 2.5v4L5 9v1h6V9l-2-2.5v-4M8 10v3.5" />
+    <svg width="10" height="16" viewBox="0 0 10 16" fill="currentColor" aria-hidden="true">
+      <circle cx="3" cy="3" r="1.2" />
+      <circle cx="7" cy="3" r="1.2" />
+      <circle cx="3" cy="8" r="1.2" />
+      <circle cx="7" cy="8" r="1.2" />
+      <circle cx="3" cy="13" r="1.2" />
+      <circle cx="7" cy="13" r="1.2" />
     </svg>
   )
 }
@@ -73,7 +77,6 @@ function Keys({ value }: { value: string }) {
 export function ClipboardWindow() {
   const [items, setItems] = useState<StashItem[]>([])
   const [busy, setBusy] = useState(false)
-  const [pinned, setPinned] = useState(loadClipPin)
   const [scroll, setScroll] = useState<{ scroller: HTMLElement; host: HTMLElement } | null>(null)
 
   // ScrollArea 的 ref 就是滚动视图，外层是放滚动条的定位容器
@@ -97,8 +100,6 @@ export function ClipboardWindow() {
 
     let stop: (() => void) | undefined
     if (isTauri()) {
-      // 窗口只创建一次，默认置顶在这里应用到已存在的窗口上
-      void getCurrentWindow().setAlwaysOnTop(loadClipPin())
       void listen('desknote-stash', () => void refresh())
         .then(unlisten => {
           stop = unlisten
@@ -107,19 +108,6 @@ export function ClipboardWindow() {
 
     return () => stop?.()
   }, [refresh])
-
-  useEffect(() => {
-    if (!isTauri()) return
-    let stop: (() => void) | undefined
-    void listen<boolean>('desknote-clip-pin', event => setPinned(event.payload)).then(unlisten => {
-      stop = unlisten
-    })
-    return () => stop?.()
-  }, [])
-
-  const hide = useCallback(() => {
-    if (isTauri()) void invoke('hide_clipboard')
-  }, [])
 
   const paste = async (id: number) => {
     if (busy || !isTauri()) return
@@ -134,16 +122,9 @@ export function ClipboardWindow() {
     }
   }
 
-  const togglePin = async () => {
-    if (!isTauri()) return
-    const next = !pinned
-    try {
-      await getCurrentWindow().setAlwaysOnTop(next)
-      setPinned(next)
-    } catch (error) {
-      console.error('toggle always on top failed', error)
-    }
-  }
+  const hide = useCallback(() => {
+    if (isTauri()) void invoke('hide_clipboard')
+  }, [])
 
   const clear = async () => {
     if (!isTauri()) return
@@ -181,20 +162,26 @@ export function ClipboardWindow() {
       ))}
 
       <header className="clip-head">
-        <h1 className="clip-title">剪贴板</h1>
-        <div className="clip-actions">
-          <Button
-            variant="glass"
-            size="sm"
-            tint={pinned ? 'var(--accent)' : undefined}
-            aria-label={pinned ? '取消置顶' : '置顶'}
-            aria-pressed={pinned}
-            title={pinned ? '取消置顶' : '置顶'}
-            onClick={() => void togglePin()}
-            icon={<PinIcon />}
-          />
-          <Button size="sm" aria-label="关闭剪贴板" title="关闭" onClick={hide} icon={<CrossIcon />} />
+        <div className="clip-titlebar">
+          <span
+            className="clip-grip"
+            title="拖动"
+            onPointerDown={event => {
+              if (event.button !== 0 || !isTauri()) return
+              void getCurrentWindow().startDragging()
+            }}
+          >
+            <GripIcon />
+          </span>
+          <h1 className="clip-title">剪贴板</h1>
         </div>
+        <Button
+          size="sm"
+          aria-label="关闭剪贴板"
+          title="关闭"
+          onClick={hide}
+          icon={<CrossIcon />}
+        />
       </header>
 
       {/* foot 与顶部的默认柔化深度一致，滚动内容在底部同样淡出 */}

@@ -152,11 +152,6 @@ fn copy_selection(
 }
 
 #[tauri::command]
-fn show_clipboard(app: tauri::AppHandle) {
-    panel::show(&app);
-}
-
-#[tauri::command]
 fn hide_clipboard(app: tauri::AppHandle) {
     panel::hide(&app);
 }
@@ -308,7 +303,6 @@ pub fn run() {
             copy_selection,
             save_note,
             open_note,
-            show_clipboard,
             hide_clipboard,
             list_stash,
             paste_stash,

@@ -42,15 +42,6 @@ function MagnifierIcon() {
   )
 }
 
-function ClipboardIcon() {
-  return (
-    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-      <path d="M5.5 3.5H4.2a1 1 0 0 0-1 1v8.3a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V4.5a1 1 0 0 0-1-1h-1.3" />
-      <rect x="5.5" y="2.2" width="5" height="2.6" rx="1" />
-    </svg>
-  )
-}
-
 function GearIcon() {
   return (
     <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -481,13 +472,6 @@ function Notepad() {
           aria-label="更多"
           align="end"
           items={[
-            {
-              label: '剪贴板',
-              icon: <ClipboardIcon />,
-              onSelect: () => {
-                if (isTauri()) void invoke('show_clipboard')
-              },
-            },
             {
               label: '设置',
               icon: <GearIcon />,

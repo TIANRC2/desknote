@@ -734,18 +734,38 @@ input {
   padding: 0 2px;
 }
 
+.clip-titlebar {
+  display: flex;
+  align-items: center;
+  gap: 4px;
+}
+
+/* 六个点：只在这里按下才拖动窗口 */
+.clip-grip {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 18px;
+  height: 18px;
+  margin-left: -4px;
+  color: var(--ink-3);
+  cursor: grab;
+}
+
+.clip-grip:hover {
+  color: var(--ink-2);
+}
+
+.clip-grip:active {
+  cursor: grabbing;
+}
+
 .clip-title {
   margin: 0;
   font-size: 14px;
   line-height: 1.25;
   font-weight: 600;
   letter-spacing: -0.006em;
-}
-
-.clip-actions {
-  display: flex;
-  align-items: center;
-  gap: 4px;
 }
 
 .clip-scroll {

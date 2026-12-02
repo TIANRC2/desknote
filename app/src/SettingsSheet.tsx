@@ -1,20 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, SegmentedControl, Sheet, Switch } from 'glisse'
+import { Button, SegmentedControl, Sheet } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
-import { emit } from '@tauri-apps/api/event'
-import { WebviewWindow } from '@tauri-apps/api/webviewWindow'
 import { isTauri } from './clipboard'
 import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
-import {
-  loadClipPin,
-  loadCloseBehavior,
-  loadSaveDir,
-  saveClipPin,
-  saveCloseBehavior,
-  saveSaveDir,
-} from './settings'
+import { loadCloseBehavior, loadSaveDir, saveCloseBehavior, saveSaveDir } from './settings'
 import type { CloseBehavior } from './settings'
 
 type Field = keyof Hotkeys
@@ -37,7 +28,6 @@ export function SettingsSheet({
   const [error, setError] = useState('')
   const [version, setVersion] = useState('0.1.0')
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
-  const [clipPin, setClipPin] = useState(loadClipPin)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
   const [scroll, setScroll] = useState<{ scroller: HTMLElement; host: HTMLElement } | null>(null)
@@ -56,7 +46,6 @@ export function SettingsSheet({
     setHotkeys(loadHotkeys())
     setError('')
     setCloseBehavior(loadCloseBehavior())
-    setClipPin(loadClipPin())
     setSaveDir(loadSaveDir())
     setDirError('')
     if (isTauri()) {
@@ -121,19 +110,6 @@ export function SettingsSheet({
       setDirError('')
     } catch (reason) {
       setDirError(String(reason))
-    }
-  }
-
-  const changeClipPin = async (value: boolean) => {
-    setClipPin(value)
-    saveClipPin(value)
-    if (!isTauri()) return
-    try {
-      const window = await WebviewWindow.getByLabel('clipboard')
-      await window?.setAlwaysOnTop(value)
-      await emit('desknote-clip-pin', value)
-    } catch (reason) {
-      console.error('clipboard pin failed', reason)
     }
   }
 
@@ -213,26 +189,6 @@ export function SettingsSheet({
                   setCloseBehavior(next)
                   saveCloseBehavior(next)
                 }}
-              />
-            </div>
-          </div>
-        </section>
-
-        <section className="settings-group" aria-labelledby="settings-clip">
-          <h3 className="settings-group-title" id="settings-clip">
-            剪贴栏
-          </h3>
-          <div className="settings-rows">
-            <div className="settings-row">
-              <span className="settings-label">
-                默认置顶
-                <span className="settings-hint">打开时浮在其他窗口上面</span>
-              </span>
-              <Switch
-                data-lg-no-drag
-                checked={clipPin}
-                onCheckedChange={value => void changeClipPin(value)}
-                aria-label="剪贴栏默认置顶"
               />
             </div>
           </div>

@@ -110,7 +110,7 @@ fn find(app: &AppHandle, id: u64) -> Option<Payload> {
         .cloned()
 }
 
-// 剪贴板面板里点一项：把焦点还给刚才的窗口，再像快捷键那样投放
+// 剪贴板面板里点一项：直接粘贴到呼出前的窗口，面板本身不抢焦点
 pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
     let Some(payload) = find(app, id) else {
         return Err("内容已不存在".to_string());
@@ -135,12 +135,14 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
 
             let hwnd = HWND(hwnd as *mut core::ffi::c_void);
             if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
-                unsafe {
-                    let _ = SetForegroundWindow(hwnd);
+                // 面板不抢焦点时原窗口仍是前台，直接粘贴；从便笺菜单打开才需要切
+                if foreground_pid() != pid {
+                    unsafe {
+                        let _ = SetForegroundWindow(hwnd);
+                    }
+                    sleep(Duration::from_millis(140));
                 }
-                sleep(Duration::from_millis(140));
-                if foreground_pid() == pid {
-                    deliver(app, payload, pid);
+                if foreground_pid() == pid && deliver(app, payload.clone(), pid) {
                     return Ok(());
                 }
             }
@@ -198,6 +200,7 @@ pub fn listen(app: AppHandle) {
 
         loop {
             panel::observe_foreground();
+            panel::poll_dismiss(&app);
 
             let desired = if PAUSED.load(Ordering::SeqCst) {
                 None
@@ -276,7 +279,11 @@ fn on_copy(app: &AppHandle) {
 }
 
 fn on_open(app: &AppHandle) {
-    panel::show(app);
+    if panel::is_shown() {
+        panel::hide(app);
+    } else {
+        panel::show(app);
+    }
 }
 
 fn on_paste(app: &AppHandle) {
@@ -303,10 +310,10 @@ fn on_paste(app: &AppHandle) {
     });
 }
 
-// 先粘全部图片（一次文件列表），再粘文字
-fn deliver(app: &AppHandle, payload: Payload, target: u32) {
+// 先粘全部图片（一次文件列表），再粘文字；返回是否真的粘贴了
+fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
     if payload.images.is_empty() && payload.text.trim().is_empty() {
-        return;
+        return false;
     }
 
     hud::status(app, "正在粘贴…");
@@ -314,19 +321,19 @@ fn deliver(app: &AppHandle, payload: Payload, target: u32) {
     // 快捷键还按着的时候发 Ctrl+V，会被拼成带快捷键的组合
     if !wait_for_modifier_release() {
         hud::status(app, "粘贴已取消");
-        return;
+        return false;
     }
 
     if target == 0 || foreground_pid() != target {
         hud::status(app, "粘贴已取消");
-        return;
+        return false;
     }
 
     if !payload.images.is_empty() {
         hud::status(app, "正在粘贴图片…");
         if write_clipboard(&images_only_html(&payload.images), "", &payload.images).is_err() {
             hud::status(app, "粘贴失败：剪贴板被占用");
-            return;
+            return false;
         }
         sleep(Duration::from_millis(30));
         send_paste();
@@ -335,19 +342,22 @@ fn deliver(app: &AppHandle, payload: Payload, target: u32) {
         // 中途切走了窗口就不再往别的程序里打字
         if foreground_pid() != target {
             hud::status(app, "粘贴已取消");
-            return;
+            return false;
         }
     }
 
-    if !payload.text.is_empty()
-        && write_clipboard(&strip_images(&payload.html), &payload.text, &[]).is_ok()
-    {
+    if !payload.text.is_empty() {
+        if write_clipboard(&strip_images(&payload.html), &payload.text, &[]).is_err() {
+            hud::status(app, "粘贴失败：剪贴板被占用");
+            return false;
+        }
         hud::status(app, "正在粘贴文字…");
         sleep(Duration::from_millis(30));
         send_paste();
     }
 
     hud::status(app, "粘贴完成");
+    true
 }
 
 fn wait_for_modifier_release() -> bool {
@@ -366,7 +376,7 @@ fn modifiers_released() -> bool {
         .all(|key| unsafe { GetAsyncKeyState(key.0 as i32) } >= 0)
 }
 
-fn foreground_pid() -> u32 {
+pub(crate) fn foreground_pid() -> u32 {
     unsafe {
         let window = GetForegroundWindow();
         if window.0.is_null() {
