@@ -1,64 +1,246 @@
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
 use std::thread::sleep;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
+use windows::Win32::Foundation::HWND;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, SendInput, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD,
-    KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT,
-    VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
+    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
+    INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetMessageW, GetWindowThreadProcessId, MSG, WM_HOTKEY,
+    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PeekMessageW, SetForegroundWindow,
+    MSG, PM_REMOVE, WM_HOTKEY,
 };
 
 use crate::clipboard::write_clipboard;
 use crate::hud;
+use crate::panel;
 
-const HOTKEY_ID: i32 = 0x0D5C;
+const COPY_ID: i32 = 0x0D5C;
+const PASTE_ID: i32 = 0x0D5D;
+const DEFAULT_COPY: &str = "Ctrl+Alt+Shift+C";
+const DEFAULT_PASTE: &str = "Ctrl+Alt+Shift+V";
+const LIMIT: usize = 20;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+static DESIRED: Mutex<Option<(String, String)>> = Mutex::new(None);
 
-const HOTKEY_MODIFIERS: HOT_KEY_MODIFIERS =
-    HOT_KEY_MODIFIERS(MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0 | MOD_NOREPEAT.0);
-
-#[derive(Clone, Default)]
+#[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Payload {
     pub html: String,
     pub text: String,
     pub images: Vec<String>,
+    pub id: u64,
+    pub at: u64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StashItem {
+    pub id: u64,
+    pub text: String,
+    pub images: usize,
+    pub thumb: Option<String>,
+    pub at: u64,
 }
 
 #[derive(Default)]
-pub struct Stash(Mutex<Option<Payload>>);
+pub struct Stash(Mutex<Vec<Payload>>);
 
-pub fn remember(app: &AppHandle, payload: Payload) {
-    *app.state::<Stash>().0.lock().unwrap() = Some(payload);
+pub fn remember(app: &AppHandle, mut payload: Payload) {
+    payload.id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
+    payload.at = now_ms();
+
+    {
+        let state = app.state::<Stash>();
+        let mut list = state.0.lock().unwrap();
+        // 重复复制同一段内容时只把它挪到最前面
+        list.retain(|item| {
+            item.html != payload.html
+                || item.text != payload.text
+                || item.images != payload.images
+        });
+        list.insert(0, payload);
+        list.truncate(LIMIT);
+    }
+
+    let _ = app.emit("desknote-stash", ());
 }
 
-// Ctrl+Alt+Shift+V：常见的系统/软件默认快捷键都不占这个组合
-pub fn listen(app: AppHandle) {
-    std::thread::spawn(move || unsafe {
-        if RegisterHotKey(None, HOTKEY_ID, HOTKEY_MODIFIERS, VK_V.0 as u32).is_err() {
-            log::error!("快捷键 Ctrl+Alt+Shift+V 注册失败，可能已被别的程序占用");
-            return;
+pub fn list(app: &AppHandle) -> Vec<StashItem> {
+    app.state::<Stash>()
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|payload| StashItem {
+            id: payload.id,
+            text: preview(&payload.text, 160),
+            images: payload.images.len(),
+            thumb: payload.images.first().cloned(),
+            at: payload.at,
+        })
+        .collect()
+}
+
+pub fn clear(app: &AppHandle) {
+    app.state::<Stash>().0.lock().unwrap().clear();
+    let _ = app.emit("desknote-stash", ());
+}
+
+fn latest(app: &AppHandle) -> Option<Payload> {
+    app.state::<Stash>().0.lock().unwrap().first().cloned()
+}
+
+fn find(app: &AppHandle, id: u64) -> Option<Payload> {
+    app.state::<Stash>()
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|payload| payload.id == id)
+        .cloned()
+}
+
+// 剪贴板面板里点一项：把焦点还给刚才的窗口，再像快捷键那样投放
+pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
+    let Some(payload) = find(app, id) else {
+        return Err("内容已不存在".to_string());
+    };
+    if BUSY.swap(true, Ordering::SeqCst) {
+        return Ok(());
+    }
+
+    let result = (|| -> Result<(), String> {
+        let target = panel::take_target();
+        panel::hide(app);
+
+        if let Some((hwnd, pid)) = target {
+            // 目标是便笺自己：直接交给编辑器插到光标处，比模拟 Ctrl+V 可靠
+            if pid == std::process::id() {
+                let _ = app.emit("desknote-paste", payload);
+                if let Some(window) = app.get_webview_window("main") {
+                    let _ = window.set_focus();
+                }
+                return Ok(());
+            }
+
+            let hwnd = HWND(hwnd as *mut core::ffi::c_void);
+            if unsafe { IsWindow(Some(hwnd)) }.as_bool() {
+                unsafe {
+                    let _ = SetForegroundWindow(hwnd);
+                }
+                sleep(Duration::from_millis(140));
+                if foreground_pid() == pid {
+                    deliver(app, payload, pid);
+                    return Ok(());
+                }
+            }
         }
 
-        let mut msg = MSG::default();
-        while GetMessageW(&mut msg, None, 0, 0).as_bool() {
-            if msg.message == WM_HOTKEY && msg.wParam.0 == HOTKEY_ID as usize {
-                on_hotkey(&app);
+        // 找不到原窗口就至少放进系统剪贴板，让用户自己 Ctrl+V
+        write_clipboard(&payload.html, &payload.text, &payload.images)
+            .map_err(|error| error.to_string())?;
+        hud::status(app, "已复制到剪贴板");
+        Ok(())
+    })();
+
+    BUSY.store(false, Ordering::SeqCst);
+    result
+}
+
+pub fn set_hotkeys(copy: String, paste: String) -> Result<(), String> {
+    let copy = copy.trim().to_string();
+    let paste = paste.trim().to_string();
+
+    if parse_hotkey(&copy).is_none() {
+        return Err(format!("无法识别快捷键：{copy}"));
+    }
+    if parse_hotkey(&paste).is_none() {
+        return Err(format!("无法识别快捷键：{paste}"));
+    }
+    if copy.eq_ignore_ascii_case(&paste) {
+        return Err("复制和粘贴不能用同一个快捷键".to_string());
+    }
+
+    *DESIRED.lock().unwrap() = Some((copy, paste));
+    Ok(())
+}
+
+pub fn listen(app: AppHandle) {
+    *DESIRED.lock().unwrap() = Some((DEFAULT_COPY.to_string(), DEFAULT_PASTE.to_string()));
+
+    std::thread::spawn(move || {
+        let mut registered: Option<(String, String)> = None;
+
+        loop {
+            let desired = DESIRED.lock().unwrap().clone();
+            if let Some(desired) = desired {
+                if registered.as_ref() != Some(&desired) {
+                    unsafe {
+                        let _ = UnregisterHotKey(None, COPY_ID);
+                        let _ = UnregisterHotKey(None, PASTE_ID);
+                    }
+
+                    let copy_ok = register_hotkey(&desired.0, COPY_ID);
+                    let paste_ok = register_hotkey(&desired.1, PASTE_ID);
+                    if !copy_ok {
+                        log::error!("复制快捷键 {} 注册失败，可能已被占用", desired.0);
+                        hud::status(&app, &format!("复制快捷键 {} 注册失败", desired.0));
+                    } else if !paste_ok {
+                        log::error!("粘贴快捷键 {} 注册失败，可能已被占用", desired.1);
+                        hud::status(&app, &format!("粘贴快捷键 {} 注册失败", desired.1));
+                    } else {
+                        log::info!("快捷键已更新：{} / {}", desired.0, desired.1);
+                    }
+                    registered = Some(desired);
+                }
             }
+
+            let mut msg = MSG::default();
+            unsafe {
+                while PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE).as_bool() {
+                    if msg.message != WM_HOTKEY {
+                        continue;
+                    }
+                    if msg.wParam.0 == COPY_ID as usize {
+                        on_copy(&app);
+                    } else if msg.wParam.0 == PASTE_ID as usize {
+                        on_paste(&app);
+                    }
+                }
+            }
+
+            sleep(Duration::from_millis(25));
         }
     });
 }
 
-fn on_hotkey(app: &AppHandle) {
-    // 焦点还在便笺里：当成复制当前选区，供之后再按快捷键投放
-    if foreground_pid() == std::process::id() {
-        let _ = app.emit("desknote-copy", ());
-        hud::status(app, "已复制，去目标窗口再按一次");
+fn register_hotkey(value: &str, id: i32) -> bool {
+    let Some((modifiers, key)) = parse_hotkey(value) else {
+        return false;
+    };
+    unsafe { RegisterHotKey(None, id, modifiers, key).is_ok() }
+}
+
+fn on_copy(app: &AppHandle) {
+    if foreground_pid() != std::process::id() {
+        hud::status(app, "在便笺里选中内容，再按复制键");
+        return;
+    }
+    let _ = app.emit("desknote-copy", ());
+    hud::status(app, "已复制，去目标窗口按粘贴键");
+}
+
+fn on_paste(app: &AppHandle) {
+    let target = foreground_pid();
+    if target == 0 || target == std::process::id() {
+        hud::status(app, "切到要粘贴的窗口，再按粘贴键");
         return;
     }
 
@@ -66,8 +248,7 @@ fn on_hotkey(app: &AppHandle) {
         return;
     }
 
-    let payload = app.state::<Stash>().0.lock().unwrap().clone();
-    let Some(payload) = payload else {
+    let Some(payload) = latest(app) else {
         BUSY.store(false, Ordering::SeqCst);
         hud::status(app, "没有可粘贴的内容");
         return;
@@ -75,27 +256,27 @@ fn on_hotkey(app: &AppHandle) {
 
     let app = app.clone();
     std::thread::spawn(move || {
-        deliver(&app, payload);
+        deliver(&app, payload, target);
         BUSY.store(false, Ordering::SeqCst);
     });
 }
 
 // 先粘全部图片（一次文件列表），再粘文字
-fn deliver(app: &AppHandle, payload: Payload) {
+fn deliver(app: &AppHandle, payload: Payload, target: u32) {
     if payload.images.is_empty() && payload.text.trim().is_empty() {
         return;
     }
 
     hud::status(app, "正在粘贴…");
 
-    // 快捷键还按着的时候发 Ctrl+V，会被拼成 Ctrl+Alt+Shift+V
+    // 快捷键还按着的时候发 Ctrl+V，会被拼成带快捷键的组合
     if !wait_for_modifier_release() {
         hud::status(app, "粘贴已取消");
         return;
     }
 
-    let target = foreground_pid();
-    if target == 0 || target == std::process::id() {
+    if target == 0 || foreground_pid() != target {
+        hud::status(app, "粘贴已取消");
         return;
     }
 
@@ -204,6 +385,82 @@ fn strip_images(html: &str) -> String {
     out
 }
 
+fn parse_hotkey(value: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
+    let mut modifiers = 0u32;
+    let mut key = None;
+
+    for part in value.split('+').map(str::trim).filter(|part| !part.is_empty()) {
+        let lower = part.to_ascii_lowercase();
+        match lower.as_str() {
+            "ctrl" | "control" => modifiers |= MOD_CONTROL.0,
+            "alt" => modifiers |= MOD_ALT.0,
+            "shift" => modifiers |= MOD_SHIFT.0,
+            "win" | "meta" | "super" => modifiers |= MOD_WIN.0,
+            _ => {
+                if key.is_some() {
+                    return None;
+                }
+                key = Some(key_code(&lower)?);
+            }
+        }
+    }
+
+    if modifiers == 0 {
+        return None;
+    }
+    Some((HOT_KEY_MODIFIERS(modifiers | MOD_NOREPEAT.0), key?))
+}
+
+fn key_code(name: &str) -> Option<u32> {
+    let mut chars = name.chars();
+    if let (Some(single), None) = (chars.next(), chars.next()) {
+        let upper = single.to_ascii_uppercase();
+        if upper.is_ascii_alphanumeric() {
+            return Some(upper as u32);
+        }
+    }
+
+    if let Some(number) = name.strip_prefix('f').and_then(|rest| rest.parse::<u32>().ok()) {
+        if (1..=24).contains(&number) {
+            return Some(0x70 + number - 1);
+        }
+    }
+
+    Some(match name {
+        "space" => 0x20,
+        "enter" | "return" => 0x0D,
+        "tab" => 0x09,
+        "backspace" => 0x08,
+        "delete" | "del" => 0x2E,
+        "escape" | "esc" => 0x1B,
+        "home" => 0x24,
+        "end" => 0x23,
+        "pageup" => 0x21,
+        "pagedown" => 0x22,
+        "up" => 0x26,
+        "down" => 0x28,
+        "left" => 0x25,
+        "right" => 0x27,
+        _ => return None,
+    })
+}
+
+fn preview(text: &str, max: usize) -> String {
+    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
+    if flat.chars().count() <= max {
+        flat
+    } else {
+        flat.chars().take(max).collect::<String>() + "…"
+    }
+}
+
+fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -218,5 +475,24 @@ mod tests {
     fn image_step_is_images_only() {
         let html = images_only_html(&["data:image/png;base64,AA".to_string()]);
         assert_eq!(html, "<p><img src=\"data:image/png;base64,AA\"></p>");
+    }
+
+    #[test]
+    fn default_hotkeys_parse() {
+        let (modifiers, key) = parse_hotkey("Ctrl+Alt+Shift+V").unwrap();
+        assert_eq!(modifiers.0 & !MOD_NOREPEAT.0, MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0);
+        assert_eq!(key, 'V' as u32);
+
+        assert_eq!(parse_hotkey("Ctrl+Shift+F12").unwrap().1, 0x7B);
+        assert_eq!(parse_hotkey("Win+Space").unwrap().1, 0x20);
+        assert!(parse_hotkey("V").is_none());
+        assert!(parse_hotkey("Ctrl+C+V").is_none());
+        assert!(parse_hotkey("Ctrl+Shift").is_none());
+    }
+
+    #[test]
+    fn preview_collapses_whitespace() {
+        assert_eq!(preview("one\n two\tthree", 20), "one two three");
+        assert_eq!(preview("一二三四", 3), "一二三…");
     }
 }

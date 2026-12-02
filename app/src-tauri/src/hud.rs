@@ -83,7 +83,7 @@ fn hide_from_switcher(window: &WebviewWindow) {
 }
 
 // 无边框窗口自己不会圆角，借 Win11 的 DWM 圆角
-fn round_corners(window: &WebviewWindow) {
+pub(crate) fn round_corners(window: &WebviewWindow) {
     let Ok(hwnd) = window.hwnd() else {
         return;
     };
