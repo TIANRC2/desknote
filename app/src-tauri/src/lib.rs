@@ -282,6 +282,7 @@ pub fn run() {
     tauri::Builder::default()
         // 第二个实例只把已有的便笺叫到前面；否则快捷键和剪贴板会分属不同进程
         .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(deliver::Stash::default())
         .setup(|app| {
             if cfg!(debug_assertions) {
