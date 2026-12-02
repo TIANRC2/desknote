@@ -1,9 +1,11 @@
 import { useCallback, useEffect, useState } from 'react'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Button, Glass, ScrollArea } from 'glisse'
 import { isTauri } from './clipboard'
 import { loadHotkeys } from './hotkeys'
+import { SpringScrollbar } from './SpringScrollbar'
 
 type StashItem = {
   id: number
@@ -13,10 +15,29 @@ type StashItem = {
   at: number
 }
 
+const RESIZE_ZONES = [
+  { dir: 'North', area: 'n' },
+  { dir: 'South', area: 's' },
+  { dir: 'West', area: 'w' },
+  { dir: 'East', area: 'e' },
+  { dir: 'NorthWest', area: 'nw' },
+  { dir: 'NorthEast', area: 'ne' },
+  { dir: 'SouthWest', area: 'sw' },
+  { dir: 'SouthEast', area: 'se' },
+] as const
+
 function CrossIcon() {
   return (
     <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" aria-hidden="true">
       <path d="m4 4 8 8M12 4l-8 8" />
+    </svg>
+  )
+}
+
+function PinIcon() {
+  return (
+    <svg width="13" height="13" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <path d="M6 2.5h4M7 2.5v4L5 9v1h6V9l-2-2.5v-4M8 10v3.5" />
     </svg>
   )
 }
@@ -51,6 +72,14 @@ function Keys({ value }: { value: string }) {
 export function ClipboardWindow() {
   const [items, setItems] = useState<StashItem[]>([])
   const [busy, setBusy] = useState(false)
+  const [pinned, setPinned] = useState(true)
+  const [scroll, setScroll] = useState<{ scroller: HTMLElement; host: HTMLElement } | null>(null)
+
+  // ScrollArea 的 ref 就是滚动视图，外层是放滚动条的定位容器
+  const trackScroll = useCallback((view: HTMLDivElement | null) => {
+    const host = view?.parentElement
+    setScroll(view && host ? { scroller: view, host } : null)
+  }, [])
 
   const refresh = useCallback(async () => {
     if (!isTauri()) return
@@ -94,7 +123,20 @@ export function ClipboardWindow() {
       await invoke('paste_stash', { id })
     } catch (error) {
       console.error('paste stash failed', error)
+    } finally {
+      // 面板只是隐藏不重建，状态留着会让下次打开全部变成灰色不可点
       setBusy(false)
+    }
+  }
+
+  const togglePin = async () => {
+    if (!isTauri()) return
+    const next = !pinned
+    try {
+      await getCurrentWindow().setAlwaysOnTop(next)
+      setPinned(next)
+    } catch (error) {
+      console.error('toggle always on top failed', error)
     }
   }
 
@@ -110,19 +152,47 @@ export function ClipboardWindow() {
 
   return (
     <div className="clip-root">
-      <Glass variant="regular" className="clip-surface" aria-hidden="true" />
+      {/* 面板露在内容外的边就是拖动区，内容盖住的地方只接收点击 */}
+      <Glass
+        variant="regular"
+        className="clip-surface"
+        aria-hidden="true"
+        onPointerDown={event => {
+          if (event.button !== 0 || !isTauri()) return
+          void getCurrentWindow().startDragging()
+        }}
+      />
+
+      {RESIZE_ZONES.map(zone => (
+        <div
+          key={zone.area}
+          className={`clip-resize clip-resize-${zone.area}`}
+          aria-hidden="true"
+          onPointerDown={event => {
+            if (event.button !== 0 || !isTauri()) return
+            void getCurrentWindow().startResizeDragging(zone.dir)
+          }}
+        />
+      ))}
 
       <header className="clip-head">
-        <div className="clip-heading">
-          <h1 className="clip-title">剪贴板</h1>
-          <p className="clip-sub">
-            {items.length ? `${items.length} 项 · 点击即可粘贴到光标处` : '从便笺复制的内容会留在这里'}
-          </p>
+        <h1 className="clip-title">剪贴板</h1>
+        <div className="clip-actions">
+          <Button
+            variant="glass"
+            size="sm"
+            tint={pinned ? 'var(--accent)' : undefined}
+            aria-label={pinned ? '取消置顶' : '置顶'}
+            aria-pressed={pinned}
+            title={pinned ? '取消置顶' : '置顶'}
+            onClick={() => void togglePin()}
+            icon={<PinIcon />}
+          />
+          <Button size="md" aria-label="关闭剪贴板" title="关闭 (Esc)" onClick={hide} icon={<CrossIcon />} />
         </div>
-        <Button size="md" aria-label="关闭剪贴板" title="关闭 (Esc)" onClick={hide} icon={<CrossIcon />} />
       </header>
 
-      <ScrollArea className="clip-scroll">
+      <ScrollArea ref={trackScroll} className="clip-scroll">
         {items.length ? (
           <div className="clip-list">
             {items.map(item => (
@@ -162,6 +232,14 @@ export function ClipboardWindow() {
           </div>
         )}
       </ScrollArea>
+
+      {scroll ? (
+        <SpringScrollbar
+          scroller={scroll.scroller}
+          host={scroll.host}
+          className="clip-scrollbar"
+        />
+      ) : null}
 
       <footer className="clip-foot">
         <span className="clip-count">{items.length ? `${items.length} 项` : '空'}</span>

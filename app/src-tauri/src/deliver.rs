@@ -24,7 +24,7 @@ const COPY_ID: i32 = 0x0D5C;
 const PASTE_ID: i32 = 0x0D5D;
 const DEFAULT_COPY: &str = "Ctrl+Alt+Shift+C";
 const DEFAULT_PASTE: &str = "Ctrl+Alt+Shift+V";
-const LIMIT: usize = 20;
+const LIMIT: usize = 5;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -117,8 +117,8 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
     }
 
     let result = (|| -> Result<(), String> {
-        let target = panel::take_target();
         panel::hide(app);
+        let target = panel::take_target();
 
         if let Some((hwnd, pid)) = target {
             // 目标是便笺自己：直接交给编辑器插到光标处，比模拟 Ctrl+V 可靠
@@ -179,6 +179,8 @@ pub fn listen(app: AppHandle) {
         let mut registered: Option<(String, String)> = None;
 
         loop {
+            panel::observe_foreground();
+
             let desired = DESIRED.lock().unwrap().clone();
             if let Some(desired) = desired {
                 if registered.as_ref() != Some(&desired) {

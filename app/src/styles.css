@@ -176,14 +176,6 @@ input {
   font-style: italic;
 }
 
-.ProseMirror p.is-editor-empty:first-child::before {
-  content: attr(data-placeholder);
-  float: left;
-  height: 0;
-  color: #a0a0a6;
-  pointer-events: none;
-}
-
 .ProseMirror ::selection {
   background: rgba(11, 99, 246, 0.22);
 }
@@ -512,7 +504,18 @@ input {
   display: none;
 }
 
-.sheet-scrollbar {
+/* 剪贴板面板复用同一条细滚动条；lg-scroller 是 glisse 同步用的代理滚动条，也要藏掉 */
+.clip-scroll .lg-scroll-view,
+.clip-scroll .lg-scroller {
+  scrollbar-width: none;
+}
+
+.clip-scroll .lg-scroll-view::-webkit-scrollbar,
+.clip-scroll .lg-scroller::-webkit-scrollbar {
+  display: none;
+}
+
+.spring-scrollbar {
   position: absolute;
   top: calc(var(--lg-sheet-over, 52px) + 6px);
   right: 6px;
@@ -524,11 +527,17 @@ input {
   transition: opacity 260ms ease;
 }
 
-.sheet-scrollbar.is-visible {
+.spring-scrollbar.is-visible {
   opacity: 1;
 }
 
-.sheet-scrollbar-thumb {
+.spring-scrollbar.clip-scrollbar {
+  top: 6px;
+  right: 3px;
+  bottom: 6px;
+}
+
+.spring-scrollbar-thumb {
   position: absolute;
   inset: 0 0 auto;
   border-radius: 999px;
@@ -537,11 +546,11 @@ input {
 }
 
 /* 越界时朝撞到的那一端压扁 */
-.sheet-scrollbar-thumb[data-edge='top'] {
+.spring-scrollbar-thumb[data-edge='top'] {
   transform-origin: top;
 }
 
-.sheet-scrollbar-thumb[data-edge='bottom'] {
+.spring-scrollbar-thumb[data-edge='bottom'] {
   transform-origin: bottom;
 }
 
@@ -608,19 +617,22 @@ input {
   display: flex;
   flex-direction: column;
   padding: 18px 16px 14px;
-  background: rgba(248, 248, 250, 0.26);
+  background: transparent;
+  /* 和 DWM 的窗口圆角一致，四角才不会露出窗口矩形 */
+  border-radius: 8px;
+  overflow: hidden;
   color: var(--ink);
   user-select: none;
 }
 
 .clip-root > .clip-surface {
-  --lg-glass: rgba(250, 250, 252, 0.4);
+  --lg-glass: rgba(250, 250, 252, 0.56);
   --lg-blur: 30px;
   --lg-saturate: 1.9;
   position: absolute;
   inset: 0;
   z-index: 0;
-  border-radius: 16px;
+  border-radius: 8px;
   box-shadow:
     inset 0 1px 0 rgba(255, 255, 255, 0.75),
     inset 0 0 0 1px rgba(255, 255, 255, 0.3),
@@ -628,9 +640,79 @@ input {
     0 24px 70px rgba(0, 0, 0, 0.22);
 }
 
-.clip-root > :not(.clip-surface) {
+.clip-root > :not(.clip-surface, .clip-resize) {
   position: relative;
   z-index: 1;
+}
+
+/* 最外 6px 用来缩放，往里一圈留给拖动 */
+.clip-resize {
+  position: absolute;
+  z-index: 2;
+}
+
+.clip-resize-n,
+.clip-resize-s {
+  left: 10px;
+  right: 10px;
+  height: 6px;
+  cursor: ns-resize;
+}
+
+.clip-resize-n {
+  top: 0;
+}
+
+.clip-resize-s {
+  bottom: 0;
+}
+
+.clip-resize-w,
+.clip-resize-e {
+  top: 10px;
+  bottom: 10px;
+  width: 6px;
+  cursor: ew-resize;
+}
+
+.clip-resize-w {
+  left: 0;
+}
+
+.clip-resize-e {
+  right: 0;
+}
+
+.clip-resize-nw,
+.clip-resize-ne,
+.clip-resize-sw,
+.clip-resize-se {
+  width: 12px;
+  height: 12px;
+}
+
+.clip-resize-nw {
+  top: 0;
+  left: 0;
+  cursor: nwse-resize;
+}
+
+.clip-resize-ne {
+  top: 0;
+  right: 0;
+  cursor: nesw-resize;
+}
+
+.clip-resize-sw {
+  bottom: 0;
+  left: 0;
+  cursor: nesw-resize;
+}
+
+.clip-resize-se {
+  bottom: 0;
+  right: 0;
+  cursor: nwse-resize;
 }
 
 .clip-head {
@@ -641,10 +723,6 @@ input {
   padding: 0 2px 14px;
 }
 
-.clip-heading {
-  min-width: 0;
-}
-
 .clip-title {
   margin: 0;
   font-size: 17px;
@@ -653,11 +731,10 @@ input {
   letter-spacing: -0.012em;
 }
 
-.clip-sub {
-  margin: 3px 0 0;
-  font-size: 11.5px;
-  line-height: 1.4;
-  color: var(--ink-3);
+.clip-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
 }
 
 .clip-scroll {

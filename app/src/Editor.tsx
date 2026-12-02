@@ -4,7 +4,6 @@ import type { Editor as TiptapEditor } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import StarterKit from '@tiptap/starter-kit'
-import Placeholder from '@tiptap/extension-placeholder'
 import {
   SelectableImage,
   SelectedImages,
@@ -44,7 +43,6 @@ const extensions = [
     underline: false,
   }),
   SelectableImage,
-  Placeholder.configure({ placeholder: '粘贴图片，或直接开始写…' }),
   SelectedImages,
   SearchHighlight,
 ]
