@@ -1,7 +1,7 @@
 [package]
 name = "desknote"
 version = "0.4.2"
-description = "图文便笺"
+description = "Desknote"
 authors = ["desknote"]
 license = ""
 repository = ""

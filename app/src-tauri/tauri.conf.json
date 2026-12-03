@@ -12,7 +12,7 @@
   "app": {
     "windows": [
       {
-        "title": "图文便笺",
+        "title": "Desknote",
         "width": 1040,
         "height": 860,
         "minWidth": 640,
