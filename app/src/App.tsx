@@ -161,6 +161,8 @@ function Notepad() {
   }
 
   const discardAndClose = () => {
+    // 主窗口只是隐藏到后台，编辑器实例还在，需要把内容回滚到上次保存的版本
+    editorRef.current?.commands.setContent(savedHtmlRef.current, { emitUpdate: true })
     setClosePrompt(false)
     void finishClose()
   }
