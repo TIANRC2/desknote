@@ -7,6 +7,7 @@ mod settings;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::Mutex;
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -243,18 +244,29 @@ fn cascade(x: i32, y: i32, width: i32, height: i32, area: (i32, i32, i32, i32)) 
 }
 
 // 新开一个空白便笺窗口，已有的窗口都保留
-#[tauri::command]
+// 必须 async：同步命令跑在主线程上，创建 WebView2 会等待消息循环而死锁
+#[tauri::command(async)]
 fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
+    // 错位以上一个新建的窗口为参照；它已经关了就从当前窗口算
+    static LAST: Mutex<Option<String>> = Mutex::new(None);
+    let source = LAST
+        .lock()
+        .unwrap()
+        .as_deref()
+        .and_then(|label| app.get_webview_window(label))
+        .unwrap_or_else(|| window.clone());
     let mut config = app.config().app.windows[0].clone();
     config.label = format!("note-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    // 先隐藏创建，定位好再显示，免得窗口先在默认位置露一下再跳过去
     config.center = false;
+    config.visible = false;
     let created = tauri::WebviewWindowBuilder::from_config(&app, &config)
         .and_then(|builder| builder.build())
         .map_err(|error| error.to_string())?;
 
-    if let (Ok(from), Ok(size)) = (window.outer_position(), created.outer_size()) {
-        let area = created.current_monitor().ok().flatten().map(|monitor| {
+    if let (Ok(from), Ok(size)) = (source.outer_position(), created.outer_size()) {
+        let area = source.current_monitor().ok().flatten().map(|monitor| {
             let area = monitor.work_area();
             (
                 area.position.x,
@@ -267,8 +279,15 @@ fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(),
             Some(area) => cascade(from.x, from.y, size.width as i32, size.height as i32, area),
             None => (from.x + 4, from.y + 4),
         };
-        let _ = created.set_position(tauri::PhysicalPosition::new(x, y));
+        if let Err(error) = created.set_position(tauri::PhysicalPosition::new(x, y)) {
+            log::error!("新窗口定位失败: {error}");
+        }
     }
+    if let Err(error) = created.show() {
+        log::error!("新窗口显示失败: {error}");
+    }
+    let _ = created.set_focus();
+    *LAST.lock().unwrap() = Some(created.label().to_string());
     Ok(())
 }
 
