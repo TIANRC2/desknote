@@ -61,7 +61,13 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
 
   return {
     html: holder.innerHTML,
-    text: editor.state.doc.textBetween(from, to, '\n'),
+    // 段落之间的换行由 blockSeparator 补，段内 <br>（hardBreak）要自己补，否则纯文本粘出去会连成一行
+    text: editor.state.doc.textBetween(
+      from,
+      to,
+      '\n',
+      node => (node.type.name === 'hardBreak' ? '\n' : ''),
+    ),
     images,
     files,
   }
