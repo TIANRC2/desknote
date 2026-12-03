@@ -6,6 +6,7 @@ mod panel;
 mod settings;
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
@@ -230,6 +231,47 @@ fn quit_app(app: tauri::AppHandle) {
     exit_app(&app);
 }
 
+// 从上一个窗口右下错开一点；右下放不下就回到工作区左上角重新叠
+fn cascade(x: i32, y: i32, width: i32, height: i32, area: (i32, i32, i32, i32)) -> (i32, i32) {
+    let (left, top, right, bottom) = area;
+    let (x, y) = (x + 4, y + 4);
+    if x + width > right || y + height > bottom {
+        (left + 4, top + 4)
+    } else {
+        (x, y)
+    }
+}
+
+// 新开一个空白便笺窗口，已有的窗口都保留
+#[tauri::command]
+fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    static NEXT: AtomicU32 = AtomicU32::new(1);
+    let mut config = app.config().app.windows[0].clone();
+    config.label = format!("note-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    config.center = false;
+    let created = tauri::WebviewWindowBuilder::from_config(&app, &config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| error.to_string())?;
+
+    if let (Ok(from), Ok(size)) = (window.outer_position(), created.outer_size()) {
+        let area = created.current_monitor().ok().flatten().map(|monitor| {
+            let area = monitor.work_area();
+            (
+                area.position.x,
+                area.position.y,
+                area.position.x + area.size.width as i32,
+                area.position.y + area.size.height as i32,
+            )
+        });
+        let (x, y) = match area {
+            Some(area) => cascade(from.x, from.y, size.width as i32, size.height as i32, area),
+            None => (from.x + 4, from.y + 4),
+        };
+        let _ = created.set_position(tauri::PhysicalPosition::new(x, y));
+    }
+    Ok(())
+}
+
 #[tauri::command]
 fn hide_main(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
@@ -361,6 +403,7 @@ pub fn run() {
             cleanup_attachments,
             quit_app,
             hide_main,
+            new_window,
             app_version,
             choose_folder,
             settings::load_settings,
@@ -372,12 +415,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::note_file_name;
+    use super::{cascade, note_file_name};
 
     #[test]
     fn note_name_gets_html_extension() {
         assert_eq!(note_file_name(" 笔记 "), "笔记.html");
         assert_eq!(note_file_name("a.HTML"), "a.HTML");
         assert_eq!(note_file_name("  "), "无标题便笺.html");
+    }
+
+    #[test]
+    fn cascaded_window_stays_on_screen() {
+        // 正常往右下错开
+        assert_eq!(cascade(100, 100, 400, 300, (0, 0, 1920, 1080)), (104, 104));
+        // 右下放不下：回到左上角
+        assert_eq!(cascade(1500, 800, 400, 300, (0, 0, 1920, 1080)), (4, 4));
     }
 }

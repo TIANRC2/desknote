@@ -114,8 +114,22 @@ function Notepad() {
     }
   }, [file?.path, file?.name])
 
-  const finishClose = useCallback(async () => {
+  const newWindow = useCallback(async () => {
     try {
+      await invoke('new_window')
+    } catch (error) {
+      console.error('new window failed', error)
+    }
+  }, [])
+
+  const finishClose = useCallback(async () => {
+    const current = getCurrentWebviewWindow()
+    try {
+      // 新开的窗口直接关掉；主窗口才按设置隐藏或退出
+      if (current.label !== 'main') {
+        await current.destroy()
+        return
+      }
       await invoke(loadCloseBehavior() === 'quit' ? 'quit_app' : 'hide_main')
     } catch (error) {
       console.error('close failed', error)
@@ -340,6 +354,12 @@ function Notepad() {
         return
       }
 
+      if (key === 'n') {
+        event.preventDefault()
+        void newWindow()
+        return
+      }
+
       if (key === 'o') {
         event.preventDefault()
         void openFile()
@@ -366,7 +386,7 @@ function Notepad() {
 
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [saveFile, openFile, openFind])
+  }, [saveFile, openFile, openFind, newWindow])
 
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
@@ -395,6 +415,18 @@ function Notepad() {
         <Toolbar
           className="top-toolbar"
           items={[
+            [
+              {
+                label: '新建窗口 (Ctrl+N)',
+                icon: (
+                  <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+                    <path d="M13.2 8.6v3.6a1 1 0 0 1-1 1H3.8a1 1 0 0 1-1-1V3.8a1 1 0 0 1 1-1h3.6" />
+                    <path d="M11.6 2.2v4.2M9.5 4.3h4.2" />
+                  </svg>
+                ),
+                onSelect: () => void newWindow(),
+              },
+            ],
             [
               {
                 label: '打开 (Ctrl+O)',
