@@ -659,6 +659,38 @@ function ImageViewer({
     value: string
   } | null>(null)
   const shapeStart = useRef<{ x: number; y: number } | null>(null)
+  // 标注时按住空格临时切到平移，松开回到画笔
+  const [spaceDown, setSpaceDown] = useState(false)
+
+  useEffect(() => {
+    const onDown = (event: KeyboardEvent) => {
+      if (event.code !== 'Space') return
+      const target = event.target
+      if (
+        target instanceof HTMLElement &&
+        (target.isContentEditable || /^(INPUT|TEXTAREA|SELECT)$/.test(target.tagName))
+      ) {
+        return
+      }
+      // 按住空格时不要顺手触发刚点过的按钮
+      if (target instanceof HTMLElement && target.tagName === 'BUTTON') {
+        event.preventDefault()
+      }
+      setSpaceDown(true)
+    }
+    const onUp = (event: KeyboardEvent) => {
+      if (event.code === 'Space') setSpaceDown(false)
+    }
+    const onBlur = () => setSpaceDown(false)
+    document.addEventListener('keydown', onDown)
+    document.addEventListener('keyup', onUp)
+    window.addEventListener('blur', onBlur)
+    return () => {
+      document.removeEventListener('keydown', onDown)
+      document.removeEventListener('keyup', onUp)
+      window.removeEventListener('blur', onBlur)
+    }
+  }, [])
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
@@ -669,11 +701,15 @@ function ImageViewer({
         setTextDraft(null)
         return
       }
+      if (editing) {
+        cancelEditing()
+        return
+      }
       onClose()
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [onClose, textDraft])
+  }, [onClose, textDraft, editing])
 
   // React 的 onWheel 是 passive 的，preventDefault 拦不住，自己挂原生监听
   useEffect(() => {
@@ -682,13 +718,11 @@ function ImageViewer({
     const onWheel = (event: WheelEvent) => {
       event.preventDefault()
       event.stopPropagation()
-      // 标注时画布要固定在原处，滚轮只管滚轮
-      if (editing) return
       setScale(value => clampScale(value * (event.deltaY < 0 ? 1.1 : 1 / 1.1)))
     }
     el.addEventListener('wheel', onWheel, { passive: false })
     return () => el.removeEventListener('wheel', onWheel)
-  }, [editing])
+  }, [])
 
   useEffect(() => {
     if (!editing) return
@@ -699,9 +733,8 @@ function ImageViewer({
     }
   }, [editing])
 
-  const startEditing = () => {
-    setScale(1)
-    setOffset({ x: 0, y: 0 })
+  // 进入/退出标注都保留当前的缩放和位置，方便对着同一处画
+  const resetDrawing = () => {
     baseDrawing.reset([])
     historyRef.current = []
     futureRef.current = []
@@ -710,7 +743,17 @@ function ImageViewer({
     setDraft(null)
     setTextDraft(null)
     setShapeTool(null)
+  }
+
+  const startEditing = () => {
+    resetDrawing()
     setEditing(true)
+  }
+
+  // 右上角的叉在标注时只退出标注，丢弃这次改动
+  function cancelEditing() {
+    resetDrawing()
+    setEditing(false)
   }
 
   const restore = (snapshot: Snapshot) => {
@@ -796,7 +839,7 @@ function ImageViewer({
   }
 
   const onShapeDown = (event: ReactPointerEvent<SVGSVGElement>) => {
-    if (!shapeTool || !natural) return
+    if (!shapeTool || !natural || spaceDown) return
     event.preventDefault()
     const point = boardPoint(event)
     if (shapeTool === 'text') {
@@ -891,7 +934,7 @@ function ImageViewer({
   return (
     <div
       ref={overlayRef}
-      className="image-preview"
+      className={`image-preview${editing && spaceDown ? ' is-panning' : ''}`}
       role="dialog"
       aria-modal="true"
       aria-label="查看图片"
@@ -902,7 +945,9 @@ function ImageViewer({
         if (event.target === event.currentTarget && !editing) onClose()
       }}
       onMouseDown={event => {
-        if (event.button !== 0 || !(event.target instanceof HTMLImageElement)) return
+        if (event.button !== 0) return
+        // 标注时按住空格才能拖动图片，其余点击交给画布
+        if (editing ? !spaceDown : !(event.target instanceof HTMLImageElement)) return
         dragRef.current = {
           x: event.clientX,
           y: event.clientY,
@@ -931,7 +976,12 @@ function ImageViewer({
       }}
     >
       {editing ? (
-        <div className="image-edit">
+        <div
+          className="image-edit"
+          style={{
+            transform: `translate(${offset.x}px, ${offset.y}px) scale(${scale})`,
+          }}
+        >
           <img
             ref={imgRef}
             src={src}
@@ -950,13 +1000,13 @@ function ImageViewer({
                 board={natural}
                 background="transparent"
                 tool={surfaceTool}
-                disabled={shapeTool !== null}
+                disabled={shapeTool !== null || spaceDown}
                 className="image-edit-surface"
               />
               <svg
                 className={`image-edit-shapes${shapeTool ? ' is-active' : ''}${
                   shapeTool === 'text' ? ' is-text' : ''
-                }`}
+                }${spaceDown ? ' is-panning' : ''}`}
                 viewBox={`0 0 ${natural.w} ${natural.h}`}
                 onPointerDown={onShapeDown}
                 onPointerMove={onShapeMove}
@@ -1027,39 +1077,37 @@ function ImageViewer({
             }
           />
         </div>
-        {!editing && (
-          <div className="zoom-cluster">
-            <Button
-              size="md"
-              aria-label="缩小"
-              title="缩小"
-              onClick={() => setScale(value => clampScale(value / 1.1))}
-              icon={
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                  <path d="M3.5 8h9" />
-                </svg>
-              }
-            />
-            <Button
-              size="md"
-              aria-label="放大"
-              title="放大"
-              onClick={() => setScale(value => clampScale(value * 1.1))}
-              icon={
-                <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                  <path d="M3.5 8h9M8 3.5v9" />
-                </svg>
-              }
-            />
-          </div>
-        )}
+        <div className="zoom-cluster">
+          <Button
+            size="md"
+            aria-label="缩小"
+            title="缩小"
+            onClick={() => setScale(value => clampScale(value / 1.1))}
+            icon={
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M3.5 8h9" />
+              </svg>
+            }
+          />
+          <Button
+            size="md"
+            aria-label="放大"
+            title="放大"
+            onClick={() => setScale(value => clampScale(value * 1.1))}
+            icon={
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
+                <path d="M3.5 8h9M8 3.5v9" />
+              </svg>
+            }
+          />
+        </div>
         <Button
           className="image-preview-close"
           variant="filled"
           tint="rgba(255, 59, 48, 0.75)"
-          aria-label="关闭"
-          title="关闭 (Esc)"
-          onClick={onClose}
+          aria-label={editing ? '退出编辑' : '关闭'}
+          title={editing ? '退出编辑，不保存 (Esc)' : '关闭 (Esc)'}
+          onClick={editing ? cancelEditing : onClose}
           icon={
             <svg width="14" height="14" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round">
               <path d="m4 4 8 8M12 4l-8 8" />

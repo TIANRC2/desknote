@@ -300,6 +300,21 @@ input {
   cursor: text;
 }
 
+/* 标注时按住空格临时平移，指针不落到画布上 */
+.image-edit-shapes.is-panning {
+  pointer-events: none;
+}
+
+.image-preview.is-panning,
+.image-preview.is-panning * {
+  cursor: grab;
+}
+
+.image-preview.is-panning:active,
+.image-preview.is-panning:active * {
+  cursor: grabbing;
+}
+
 /* 图上文字输入框，落点就是文字的左上角 */
 .image-edit-text {
   position: absolute;
