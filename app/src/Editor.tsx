@@ -3,12 +3,14 @@ import type { CSSProperties, PointerEvent as ReactPointerEvent } from 'react'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
+import { invoke } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
 import { Button } from 'glisse'
 import { DrawSurface, PEN_BY_ID, PENS, Toolbar, toPng, useDrawing } from 'drawesome'
 import type { Stroke, ToolId, ToolState } from 'drawesome'
 import 'drawesome/styles.css'
 import {
+  FileAttachment,
   SelectableImage,
   SelectedImages,
   imagePosFromDom,
@@ -19,7 +21,7 @@ import {
 import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
-import { imageFileToDataUrl, isImageFile } from './image'
+import { fileToDataUrl, isImageFile } from './image'
 import { copySelection, isTauri } from './clipboard'
 import { listen } from '@tauri-apps/api/event'
 
@@ -47,6 +49,7 @@ const extensions = [
     underline: false,
   }),
   SelectableImage,
+  FileAttachment,
   SelectedImages,
   SearchHighlight,
 ]
@@ -93,14 +96,47 @@ export function Editor({
   onSelectionRef.current = onSelection
   onFocusChangeRef.current = onFocusChange
 
-  const insertImages = useCallback(async (files: File[]) => {
+  const insertFiles = useCallback(async (files: File[]) => {
     const editor = editorRef.current
-    if (!editor) return
-    const images = files.filter(isImageFile)
-    if (!images.length) return
-    const urls = await Promise.all(images.map(imageFileToDataUrl))
-    const content = urls.map(src => ({ type: 'image', attrs: { src } }))
-    editor.chain().focus().insertContent(content).run()
+    if (!editor || !files.length) return
+    // 附件会复制进应用附件目录；过大的文件仍会在导入时占满内存
+    const accepted = files.filter(file => file.size <= 50 * 1024 * 1024)
+    if (accepted.length < files.length) {
+      window.alert('超过 50 MB 的文件暂不支持放进便笺')
+    }
+    if (!accepted.length) return
+
+    const content = await Promise.all(
+      accepted.map(async file => {
+        const data = await fileToDataUrl(file)
+        if (isImageFile(file)) {
+          return { type: 'image', attrs: { src: data } }
+        }
+        if (!isTauri()) {
+          console.warn('网页调试版不支持文件附件')
+          return null
+        }
+        try {
+          const stored = await invoke<string>('import_attachment', { data })
+          return {
+            type: 'file',
+            attrs: {
+              name: file.name || '文件',
+              mime: file.type,
+              size: file.size,
+              file: stored,
+            },
+          }
+        } catch (error) {
+          console.error('import attachment failed', error)
+          window.alert(`附件导入失败：${String(error)}`)
+          return null
+        }
+      }),
+    )
+
+    const nodes = content.filter(node => node !== null)
+    if (nodes.length) editor.chain().focus().insertContent(nodes).run()
   }, [])
 
   const editor = useEditor(
@@ -112,10 +148,10 @@ export function Editor({
         handlePaste(_view, event) {
           const data = event.clipboardData
           if (!data) return false
-          const files = Array.from(data.files).filter(isImageFile)
+          const files = Array.from(data.files)
           if (!files.length) {
             for (const item of Array.from(data.items)) {
-              if (item.kind === 'file' && item.type.startsWith('image/')) {
+              if (item.kind === 'file') {
                 const file = item.getAsFile()
                 if (file) files.push(file)
               }
@@ -123,14 +159,14 @@ export function Editor({
           }
           if (!files.length) return false
           event.preventDefault()
-          void insertImages(files)
+          void insertFiles(files)
           return true
         },
         handleDrop(_view, event) {
-          const files = Array.from(event.dataTransfer?.files ?? []).filter(isImageFile)
+          const files = Array.from(event.dataTransfer?.files ?? [])
           if (!files.length) return false
           event.preventDefault()
-          void insertImages(files)
+          void insertFiles(files)
           return true
         },
       },

@@ -16,7 +16,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     MSG, PM_REMOVE, WM_HOTKEY,
 };
 
-use crate::clipboard::write_clipboard;
+use crate::clipboard::{write_clipboard, ClipFile};
 use crate::hud;
 use crate::panel;
 
@@ -38,6 +38,7 @@ pub struct Payload {
     pub html: String,
     pub text: String,
     pub images: Vec<String>,
+    pub files: Vec<ClipFile>,
     pub id: u64,
     pub at: u64,
 }
@@ -48,6 +49,7 @@ pub struct StashItem {
     pub id: u64,
     pub text: String,
     pub images: usize,
+    pub files: usize,
     pub thumb: Option<String>,
     pub at: u64,
 }
@@ -67,6 +69,7 @@ pub fn remember(app: &AppHandle, mut payload: Payload) {
             item.html != payload.html
                 || item.text != payload.text
                 || item.images != payload.images
+                || item.files != payload.files
         });
         list.insert(0, payload);
         list.truncate(LIMIT);
@@ -85,6 +88,7 @@ pub fn list(app: &AppHandle) -> Vec<StashItem> {
             id: payload.id,
             text: preview(&payload.text, 160),
             images: payload.images.len(),
+            files: payload.files.len(),
             thumb: payload.images.first().cloned(),
             at: payload.at,
         })
@@ -94,6 +98,17 @@ pub fn list(app: &AppHandle) -> Vec<StashItem> {
 pub fn clear(app: &AppHandle) {
     app.state::<Stash>().0.lock().unwrap().clear();
     let _ = app.emit("desknote-stash", ());
+}
+
+// 剪贴板历史里还引用着的附件，手动清理时要保留
+pub fn stash_file_refs(app: &AppHandle) -> Vec<String> {
+    app.state::<Stash>()
+        .0
+        .lock()
+        .unwrap()
+        .iter()
+        .flat_map(|payload| payload.files.iter().map(|file| file.file.clone()))
+        .collect()
 }
 
 fn latest(app: &AppHandle) -> Option<Payload> {
@@ -149,8 +164,14 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
         }
 
         // 找不到原窗口就至少放进系统剪贴板，让用户自己 Ctrl+V
-        write_clipboard(&payload.html, &payload.text, &payload.images)
-            .map_err(|error| error.to_string())?;
+        write_clipboard(
+            app,
+            &payload.html,
+            &payload.text,
+            &payload.images,
+            &payload.files,
+        )
+        .map_err(|error| error.to_string())?;
         hud::status(app, "已复制到剪贴板");
         Ok(())
     })();
@@ -310,9 +331,9 @@ fn on_paste(app: &AppHandle) {
     });
 }
 
-// 先粘全部图片（一次文件列表），再粘文字；返回是否真的粘贴了
+// 先粘全部图片和文件（一次文件列表），再粘文字；返回是否真的粘贴了
 fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
-    if payload.images.is_empty() && payload.text.trim().is_empty() {
+    if payload.images.is_empty() && payload.files.is_empty() && payload.text.trim().is_empty() {
         return false;
     }
 
@@ -329,9 +350,14 @@ fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
         return false;
     }
 
-    if !payload.images.is_empty() {
-        hud::status(app, "正在粘贴图片…");
-        if write_clipboard(&images_only_html(&payload.images), "", &payload.images).is_err() {
+    if !payload.images.is_empty() || !payload.files.is_empty() {
+        hud::status(app, "正在粘贴文件…");
+        let html = format!(
+            "{}{}",
+            images_only_html(&payload.images),
+            files_html(&payload.files)
+        );
+        if write_clipboard(app, &html, "", &payload.images, &payload.files).is_err() {
             hud::status(app, "粘贴失败：剪贴板被占用");
             return false;
         }
@@ -347,7 +373,7 @@ fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
     }
 
     if !payload.text.is_empty() {
-        if write_clipboard(&strip_images(&payload.html), &payload.text, &[]).is_err() {
+        if write_clipboard(app, &strip_media(&payload.html), &payload.text, &[], &[]).is_err() {
             hud::status(app, "粘贴失败：剪贴板被占用");
             return false;
         }
@@ -422,17 +448,39 @@ fn images_only_html(images: &[String]) -> String {
         .collect()
 }
 
-// 文字那一步不要再带图，否则又会被粘一遍
-fn strip_images(html: &str) -> String {
+fn files_html(files: &[ClipFile]) -> String {
+    files
+        .iter()
+        .map(|file| format!("<p><span class=\"note-file\">{}</span></p>", escape_html(&file.name)))
+        .collect()
+}
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+}
+
+// 文字那一步不要再带图片和文件，否则又会被粘一遍
+fn strip_media(html: &str) -> String {
     let mut out = String::with_capacity(html.len());
     let mut rest = html;
-    while let Some(start) = rest.find("<img") {
+
+    loop {
+        let next = [("<img", ">"), ("<span class=\"note-file\"", "</span>")]
+            .iter()
+            .filter_map(|(open, close)| rest.find(open).map(|start| (start, *close)))
+            .min_by_key(|(start, _)| *start);
+
+        let Some((start, close)) = next else { break };
         out.push_str(&rest[..start]);
-        match rest[start..].find('>') {
-            Some(end) => rest = &rest[start + end + 1..],
+        match rest[start..].find(close) {
+            Some(end) => rest = &rest[start + end + close.len()..],
             None => return out,
         }
     }
+
     out.push_str(rest);
     out
 }
@@ -518,15 +566,24 @@ mod tests {
     use super::*;
 
     #[test]
-    fn text_step_drops_images() {
-        let html = "<p>Hello</p><p><img src=\"data:image/png;base64,AA\"></p><p>Bye</p>";
-        assert_eq!(strip_images(html), "<p>Hello</p><p></p><p>Bye</p>");
+    fn text_step_drops_images_and_files() {
+        let html = "<p>Hello</p><p><img src=\"data:image/png;base64,AA\"></p><p><span class=\"note-file\" data-src=\"data:application/pdf;base64,AA==\">报告.pdf</span></p><p>Bye</p>";
+        assert_eq!(strip_media(html), "<p>Hello</p><p></p><p></p><p>Bye</p>");
     }
 
     #[test]
     fn image_step_is_images_only() {
         let html = images_only_html(&["data:image/png;base64,AA".to_string()]);
         assert_eq!(html, "<p><img src=\"data:image/png;base64,AA\"></p>");
+    }
+
+    #[test]
+    fn file_step_keeps_the_file_name() {
+        let html = files_html(&[ClipFile {
+            name: "a<b>.pdf".to_string(),
+            file: "1/a.pdf".to_string(),
+        }]);
+        assert_eq!(html, "<p><span class=\"note-file\">a&lt;b&gt;.pdf</span></p>");
     }
 
     #[test]

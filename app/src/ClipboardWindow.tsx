@@ -11,8 +11,18 @@ type StashItem = {
   id: number
   text: string
   images: number
+  files: number
   thumb: string | null
   at: number
+}
+
+function countLabel(item: StashItem) {
+  return [
+    item.images ? `${item.images} 张图片` : '',
+    item.files ? `${item.files} 个文件` : '',
+  ]
+    .filter(Boolean)
+    .join(' · ')
 }
 
 const RESIZE_ZONES = [
@@ -188,30 +198,33 @@ export function ClipboardWindow() {
       <ScrollArea ref={trackScroll} foot={24} className="clip-scroll">
         {items.length ? (
           <div className="clip-list">
-            {items.map(item => (
-              <button
-                key={item.id}
-                type="button"
-                className="clip-item"
-                disabled={busy}
-                title={item.text || undefined}
-                onClick={() => void paste(item.id)}
-              >
-                {item.thumb ? (
-                  <img className="clip-thumb" src={item.thumb} alt="" draggable={false} />
-                ) : (
-                  <span className="clip-type" aria-hidden="true">
-                    <NoteIcon />
+            {items.map(item => {
+              const label = countLabel(item)
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  className="clip-item"
+                  disabled={busy}
+                  title={item.text || undefined}
+                  onClick={() => void paste(item.id)}
+                >
+                  {item.thumb ? (
+                    <img className="clip-thumb" src={item.thumb} alt="" draggable={false} />
+                  ) : (
+                    <span className="clip-type" aria-hidden="true">
+                      <NoteIcon />
+                    </span>
+                  )}
+                  <span className="clip-copy">
+                    <span className="clip-text">{item.text || label}</span>
+                    <span className="clip-meta">
+                      {item.text && label ? `${label} · ${ago(item.at)}` : ago(item.at)}
+                    </span>
                   </span>
-                )}
-                <span className="clip-copy">
-                  <span className="clip-text">{item.text || `${item.images} 张图片`}</span>
-                  <span className="clip-meta">
-                    {item.text && item.images ? `${item.images} 张图片 · ${ago(item.at)}` : ago(item.at)}
-                  </span>
-                </span>
-              </button>
-            ))}
+                </button>
+              )
+            })}
           </div>
         ) : (
           <div className="clip-empty">
@@ -220,7 +233,7 @@ export function ClipboardWindow() {
             </span>
             <p>还没有内容</p>
             <span>
-              在便笺里选中文字或图片，按 <Keys value={loadHotkeys().copy} /> 复制
+              在便笺里选中文字、图片或文件，按 <Keys value={loadHotkeys().copy} /> 复制
             </span>
           </div>
         )}

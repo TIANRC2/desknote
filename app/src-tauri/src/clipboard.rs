@@ -1,15 +1,19 @@
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::thread::sleep;
 use std::time::Duration;
+use tauri::AppHandle;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+
+use crate::attachments;
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
@@ -23,16 +27,68 @@ struct DropFiles {
     f_wide: i32,
 }
 
-pub fn copy_selection(html: String, text: String, images: Vec<String>) -> Result<(), String> {
-    write_clipboard(&html, &text, &images)
+// 非图片附件：file 是应用附件缓存里的内容键，复制时按 name 复制到临时目录
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ClipFile {
+    pub name: String,
+    pub file: String,
 }
 
-pub fn write_clipboard(html: &str, text: &str, images: &[String]) -> Result<(), String> {
-    let files = write_images(images);
+pub fn copy_selection(
+    app: &AppHandle,
+    html: String,
+    text: String,
+    images: Vec<String>,
+    files: Vec<ClipFile>,
+) -> Result<(), String> {
+    write_clipboard(app, &html, &text, &images, &files)
+}
+
+pub fn write_clipboard(
+    app: &AppHandle,
+    html: &str,
+    text: &str,
+    images: &[String],
+    files: &[ClipFile],
+) -> Result<(), String> {
+    let dir = clip_dir();
+    // 纯文字那一步不能清空目录：上一步刚投出去的文件可能还在被目标程序读取
+    let prepared = if images.is_empty() && files.is_empty() {
+        false
+    } else {
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).is_ok()
+    };
+    let image_paths = if prepared {
+        write_images(images, &dir)
+    } else {
+        vec![None; images.len()]
+    };
+    let file_paths = if prepared {
+        write_files(app, files, &dir)
+    } else {
+        Vec::new()
+    };
+
+    write_formats(html, text, images, &image_paths, &file_paths)
+}
+
+fn write_formats(
+    html: &str,
+    text: &str,
+    images: &[String],
+    image_paths: &[Option<PathBuf>],
+    file_paths: &[PathBuf],
+) -> Result<(), String> {
     // 桌面程序（QQ/Word/WPS）只认 CF_HTML 里的 file:// 图片，base64 data URI 会被丢掉
-    let html_payload = build_html_payload(&localize_images(html, images, &files));
+    let html_payload = build_html_payload(&localize_images(html, images, image_paths));
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
-    let paths: Vec<PathBuf> = files.iter().flatten().cloned().collect();
+    let paths: Vec<PathBuf> = image_paths
+        .iter()
+        .flatten()
+        .cloned()
+        .chain(file_paths.iter().cloned())
+        .collect();
 
     unsafe {
         open_clipboard()?;
@@ -61,17 +117,7 @@ fn clip_dir() -> PathBuf {
 }
 
 // 与 images 一一对应；写不出来的位置是 None
-fn write_images(images: &[String]) -> Vec<Option<PathBuf>> {
-    if images.is_empty() {
-        return Vec::new();
-    }
-
-    let dir = clip_dir();
-    let _ = fs::remove_dir_all(&dir);
-    if fs::create_dir_all(&dir).is_err() {
-        return vec![None; images.len()];
-    }
-
+fn write_images(images: &[String], dir: &Path) -> Vec<Option<PathBuf>> {
     images
         .iter()
         .enumerate()
@@ -90,10 +136,65 @@ fn write_images(images: &[String]) -> Vec<Option<PathBuf>> {
         .collect()
 }
 
+// 附件按原文件名复制到临时目录；同一个名字出现多次时自动加序号
+fn write_files(app: &AppHandle, files: &[ClipFile], dir: &Path) -> Vec<PathBuf> {
+    files
+        .iter()
+        .filter_map(|file| {
+            let source = attachments::resolve(app, &file.file)?;
+            let path = unique_path(dir, &file.name);
+            fs::copy(source, &path).ok()?;
+            Some(path)
+        })
+        .collect()
+}
+
+fn safe_file_name(name: &str) -> String {
+    let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
+    let cleaned: String = base
+        .chars()
+        .map(|c| {
+            if c.is_control() || r#"<>:"/\|?*"#.contains(c) {
+                '_'
+            } else {
+                c
+            }
+        })
+        .collect();
+    // Windows 不允许文件名以空格或点结尾
+    let cleaned = cleaned.trim_matches(|c| c == ' ' || c == '.').to_string();
+    if cleaned.is_empty() {
+        "file".to_string()
+    } else {
+        cleaned
+    }
+}
+
+fn unique_path(dir: &Path, name: &str) -> PathBuf {
+    let name = safe_file_name(name);
+    let path = dir.join(&name);
+    if !path.exists() {
+        return path;
+    }
+
+    let (stem, ext) = match name.rfind('.') {
+        Some(index) if index > 0 => (&name[..index], &name[index..]),
+        _ => (name.as_str(), ""),
+    };
+    let mut number = 2;
+    loop {
+        let path = dir.join(format!("{stem} ({number}){ext}"));
+        if !path.exists() {
+            return path;
+        }
+        number += 1;
+    }
+}
+
 // 把 CF_HTML 里的 base64 图片换成临时文件的 file:// 地址
-fn localize_images(html: &str, images: &[String], files: &[Option<PathBuf>]) -> String {
+fn localize_images(html: &str, images: &[String], paths: &[Option<PathBuf>]) -> String {
     let mut out = html.to_string();
-    for (src, path) in images.iter().zip(files) {
+    for (src, path) in images.iter().zip(paths) {
         if let Some(path) = path {
             out = out.replacen(src.as_str(), &file_url(path), 1);
         }
@@ -114,13 +215,10 @@ fn file_url(path: &Path) -> String {
     out
 }
 
-fn parse_data_url(src: &str) -> Option<(&str, Vec<u8>)> {
+pub(crate) fn parse_data_url(src: &str) -> Option<(&str, Vec<u8>)> {
     let rest = src.strip_prefix("data:")?;
     let (meta, data) = rest.split_once(',')?;
     let mime = meta.strip_suffix(";base64")?;
-    if !mime.starts_with("image/") {
-        return None;
-    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(data)
         .ok()?;
@@ -279,6 +377,21 @@ mod tests {
     }
 
     #[test]
+    fn temp_file_names_are_safe_and_unique() {
+        let dir = std::env::temp_dir().join("desknote-clip-name-test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+
+        let first = unique_path(&dir, r"..\报告.pdf");
+        assert_eq!(first.file_name().unwrap(), "报告.pdf");
+        fs::write(&first, b"a").unwrap();
+        let second = unique_path(&dir, "报告.pdf");
+        assert_eq!(second.file_name().unwrap(), "报告 (2).pdf");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
     fn dropfiles_marks_wide_and_terminates_paths() {
         let bytes = build_dropfiles(&[PathBuf::from(r"C:\Temp\01.png")]);
         assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
@@ -290,7 +403,11 @@ mod tests {
     #[ignore = "writes to the real system clipboard"]
     fn clipboard_formats_are_available() {
         let png = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-        write_clipboard("<p>hi</p>", "hi", &[png.to_string()]).unwrap();
+        let dir = clip_dir();
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let image_paths = write_images(&[png.to_string()], &dir);
+        write_formats("<p>hi</p>", "hi", &[png.to_string()], &image_paths, &[]).unwrap();
 
         unsafe {
             use windows::Win32::System::DataExchange::IsClipboardFormatAvailable;

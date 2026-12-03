@@ -5,6 +5,7 @@ import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
+import { attachmentRefs } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { copySelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
@@ -14,7 +15,7 @@ import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 import { SettingsSheet } from './SettingsSheet'
 import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
-import { loadCloseBehavior, loadSaveDir } from './settings'
+import { loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
 
 type FileRef = { path: string; name: string }
 
@@ -54,7 +55,12 @@ function GearIcon() {
 
 function Notepad() {
   const [file, setFile] = useState<FileRef | null>(null)
-  const [selection, setSelection] = useState<SelectionInfo>({ text: false, chars: 0, images: 0 })
+  const [selection, setSelection] = useState<SelectionInfo>({
+    text: false,
+    chars: 0,
+    images: 0,
+    files: 0,
+  })
   const [editorFocused, setEditorFocused] = useState(true)
   const [zoom, setZoom] = useState(1)
   const [findOpen, setFindOpen] = useState(false)
@@ -180,6 +186,14 @@ function Notepad() {
     void applyHotkeys()
   }, [])
 
+  // 缓存位置存在 localStorage，启动时交给 Rust；设置里改了会再调用一次
+  useEffect(() => {
+    if (!isTauri()) return
+    void invoke('set_cache_dir', { dir: loadCacheDir() || null }).catch(error => {
+      console.error('set cache dir failed', error)
+    })
+  }, [])
+
   // 从剪贴板面板点回便笺：直接插到当前光标处
   useEffect(() => {
     if (!isTauri()) return
@@ -269,11 +283,13 @@ function Notepad() {
     setSelection(info)
   }, [])
 
-  const hasSelection = editorFocused && (selection.chars > 0 || selection.images > 0)
+  const hasSelection =
+    editorFocused && (selection.chars > 0 || selection.images > 0 || selection.files > 0)
   const selectionLabel = hasSelection
     ? `选中 ${[
         selection.chars > 0 ? `${selection.chars} 个字符` : '',
         selection.images > 0 ? `${selection.images} 张图片` : '',
+        selection.files > 0 ? `${selection.files} 个文件` : '',
       ]
         .filter(Boolean)
         .join(' · ')}`
@@ -520,7 +536,7 @@ function Notepad() {
                 复制<span className="ctx-hint">Ctrl+C</span>
               </>
             ),
-            disabled: !selection.text && !selection.images,
+            disabled: !selection.text && !selection.images && !selection.files,
             onSelect: copyNow,
           },
           'separator',
@@ -549,7 +565,11 @@ function Notepad() {
         </Glass>
       )}
 
-      <SettingsSheet open={settingsOpen} onOpenChange={setSettingsOpen} />
+      <SettingsSheet
+        open={settingsOpen}
+        onOpenChange={setSettingsOpen}
+        liveRefs={() => (editorRef.current ? attachmentRefs(editorRef.current) : [])}
+      />
 
       <UpdateDock onInstall={requestInstall} />
 

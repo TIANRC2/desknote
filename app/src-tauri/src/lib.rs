@@ -1,3 +1,4 @@
+mod attachments;
 mod clipboard;
 mod deliver;
 mod hud;
@@ -77,8 +78,18 @@ fn note_file_name(name: &str) -> String {
     }
 }
 
+// 写便笺的同时更新附件引用；引用更新失败只记日志，不影响便笺本身
+fn write_note(app: &tauri::AppHandle, target: &PathBuf, content: &str) -> Result<(), String> {
+    std::fs::write(target, content).map_err(|error| error.to_string())?;
+    if let Err(error) = attachments::sync_note(app, target, content) {
+        log::error!("附件引用更新失败: {error}");
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
 fn save_note(
+    app: tauri::AppHandle,
     path: Option<String>,
     default_name: String,
     content: String,
@@ -94,7 +105,7 @@ fn save_note(
             if let Some(dir) = &dir {
                 let direct = PathBuf::from(dir).join(&name);
                 if !direct.exists() {
-                    std::fs::write(&direct, &content).map_err(|error| error.to_string())?;
+                    write_note(&app, &direct, &content)?;
                     return Ok(Some(direct.to_string_lossy().into_owned()));
                 }
             }
@@ -110,16 +121,19 @@ fn save_note(
             }
         }
     };
-    std::fs::write(&target, content).map_err(|error| error.to_string())?;
+    write_note(&app, &target, &content)?;
     Ok(Some(target.to_string_lossy().into_owned()))
 }
 
 #[tauri::command(async)]
-fn open_note() -> Result<Option<OpenedNote>, String> {
+fn open_note(app: tauri::AppHandle) -> Result<Option<OpenedNote>, String> {
     let Some(path) = pick_path(false, "") else {
         return Ok(None);
     };
     let content = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
+    if let Err(error) = attachments::sync_note(&app, &path, &content) {
+        log::error!("附件引用更新失败: {error}");
+    }
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
@@ -138,6 +152,7 @@ fn copy_selection(
     html: String,
     text: String,
     images: Vec<String>,
+    files: Vec<clipboard::ClipFile>,
 ) -> Result<(), String> {
     deliver::remember(
         &app,
@@ -145,10 +160,17 @@ fn copy_selection(
             html: html.clone(),
             text: text.clone(),
             images: images.clone(),
+            files: files.clone(),
             ..Default::default()
         },
     );
-    clipboard::copy_selection(html, text, images)
+    clipboard::copy_selection(&app, html, text, images, files)
+}
+
+// 拖入或粘贴的文件先存进应用附件缓存，便笺里只留内容键
+#[tauri::command(async)]
+fn import_attachment(app: tauri::AppHandle, data: String) -> Result<String, String> {
+    attachments::import(&app, &data)
 }
 
 #[tauri::command]
@@ -182,8 +204,29 @@ fn pause_hotkeys(paused: bool) {
 }
 
 #[tauri::command]
-fn quit_app(app: tauri::AppHandle) {
+fn cache_dir(app: tauri::AppHandle) -> String {
+    attachments::current_dir(&app)
+}
+
+#[tauri::command(async)]
+fn set_cache_dir(app: tauri::AppHandle, dir: Option<String>) -> Result<String, String> {
+    attachments::set_dir(&app, dir.as_deref())
+}
+
+// 手动清理：keep 是当前编辑器里还没保存的附件引用
+#[tauri::command(async)]
+fn cleanup_attachments(app: tauri::AppHandle, keep: Vec<String>) -> Result<usize, String> {
+    attachments::cleanup_now(&app, &keep)
+}
+
+fn exit_app(app: &tauri::AppHandle) {
+    attachments::cleanup(app);
     app.exit(0);
+}
+
+#[tauri::command]
+fn quit_app(app: tauri::AppHandle) {
+    exit_app(&app);
 }
 
 #[tauri::command]
@@ -256,7 +299,7 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
-            "quit" => app.exit(0),
+            "quit" => exit_app(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -285,6 +328,7 @@ pub fn run() {
         .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(deliver::Stash::default())
         .setup(|app| {
+            app.manage(attachments::Store::load(app.handle()));
             if cfg!(debug_assertions) {
                 app.handle().plugin(
                     tauri_plugin_log::Builder::default()
@@ -302,6 +346,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             copy_selection,
+            import_attachment,
             save_note,
             open_note,
             hide_clipboard,
@@ -310,6 +355,9 @@ pub fn run() {
             clear_stash,
             set_hotkeys,
             pause_hotkeys,
+            cache_dir,
+            set_cache_dir,
+            cleanup_attachments,
             quit_app,
             hide_main,
             app_version,

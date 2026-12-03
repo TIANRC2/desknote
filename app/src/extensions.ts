@@ -1,4 +1,4 @@
-import { Extension } from '@tiptap/core'
+import { Extension, Node } from '@tiptap/core'
 import type { Editor } from '@tiptap/core'
 import Image from '@tiptap/extension-image'
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
@@ -32,6 +32,45 @@ const ImageBase = Image.extend({
 export const SelectableImage = ImageBase.configure({
   allowBase64: true,
   inline: true,
+})
+
+// 附件本体在应用附件目录里，HTML 只存 "<id>/<原文件名>" 引用，便笺保持很小
+export const FileAttachment = Node.create({
+  name: 'file',
+  group: 'inline',
+  inline: true,
+  atom: true,
+  selectable: true,
+
+  addAttributes() {
+    return {
+      file: { default: '', parseHTML: element => element.getAttribute('data-file') },
+      name: { default: '文件', parseHTML: element => element.getAttribute('data-name') },
+      mime: { default: '', parseHTML: element => element.getAttribute('data-mime') },
+      size: {
+        default: 0,
+        parseHTML: element => Number(element.getAttribute('data-size')) || 0,
+      },
+    }
+  },
+
+  parseHTML() {
+    return [{ tag: 'span.note-file' }]
+  },
+
+  renderHTML({ node }) {
+    return [
+      'span',
+      {
+        class: 'note-file',
+        'data-file': node.attrs.file,
+        'data-name': node.attrs.name,
+        'data-mime': node.attrs.mime,
+        'data-size': String(node.attrs.size),
+      },
+      node.attrs.name,
+    ]
+  },
 })
 
 export const selectedImagesKey = new PluginKey<Set<number>>('selectedImages')

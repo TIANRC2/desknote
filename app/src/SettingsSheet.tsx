@@ -5,7 +5,14 @@ import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './clipboard'
 import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
-import { loadCloseBehavior, loadSaveDir, saveCloseBehavior, saveSaveDir } from './settings'
+import {
+  loadCacheDir,
+  loadCloseBehavior,
+  loadSaveDir,
+  saveCacheDir,
+  saveCloseBehavior,
+  saveSaveDir,
+} from './settings'
 import type { CloseBehavior } from './settings'
 
 type Field = keyof Hotkeys
@@ -16,12 +23,16 @@ const FIELDS: { key: Field; label: string; hint: string }[] = [
   { key: 'open', label: '打开剪贴栏', hint: '在任何窗口按下' },
 ]
 
+const normalizePath = (value: string) => value.replace(/\//g, '\\').toLowerCase()
+
 export function SettingsSheet({
   open,
   onOpenChange,
+  liveRefs,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
+  liveRefs: () => string[]
 }) {
   const [hotkeys, setHotkeys] = useState<Hotkeys>(loadHotkeys)
   const [recording, setRecording] = useState<Field | null>(null)
@@ -30,6 +41,11 @@ export function SettingsSheet({
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
+  const [cacheDir, setCacheDir] = useState(loadCacheDir)
+  const [cachePath, setCachePath] = useState('')
+  const [cacheBusy, setCacheBusy] = useState(false)
+  const [cacheStatus, setCacheStatus] = useState('')
+  const [cacheError, setCacheError] = useState('')
   const [scroll, setScroll] = useState<{ scroller: HTMLElement; host: HTMLElement } | null>(null)
 
   // Sheet 的滚动容器由 glisse 自己渲染，从内容节点往上取。
@@ -48,7 +64,27 @@ export function SettingsSheet({
     setCloseBehavior(loadCloseBehavior())
     setSaveDir(loadSaveDir())
     setDirError('')
+
+    const savedCacheDir = loadCacheDir()
+    setCacheDir(savedCacheDir)
+    setCachePath('')
+    setCacheStatus('')
+    setCacheError('')
     if (isTauri()) {
+      // 再应用一次位置：启动时迁移失败（比如移动硬盘没插）的话，打开设置会重试
+      setCacheBusy(true)
+      invoke<string>('set_cache_dir', { dir: savedCacheDir || null })
+        .then(path => {
+          setCachePath(path)
+          if (savedCacheDir && normalizePath(savedCacheDir) !== normalizePath(path)) {
+            setCacheError('自定义缓存位置没有生效，请重新选择或恢复默认')
+          }
+        })
+        .catch(reason => {
+          setCacheError(String(reason))
+          invoke<string>('cache_dir').then(setCachePath).catch(() => {})
+        })
+        .finally(() => setCacheBusy(false))
       invoke<string>('app_version')
         .then(setVersion)
         .catch(() => {})
@@ -117,6 +153,71 @@ export function SettingsSheet({
     setSaveDir('')
     saveSaveDir('')
     setDirError('')
+  }
+
+  const chooseCacheDir = async () => {
+    if (!isTauri() || cacheBusy) return
+    try {
+      const dir = await invoke<string | null>('choose_folder')
+      if (!dir) return
+      const previous = cacheDir
+      setCacheBusy(true)
+      setCacheStatus('正在迁移缓存…')
+      setCacheError('')
+      // 先记住位置再迁移：迁移后应用崩溃，下次启动也会回到新位置
+      saveCacheDir(dir)
+      try {
+        const path = await invoke<string>('set_cache_dir', { dir })
+        setCacheDir(dir)
+        setCachePath(path)
+        setCacheStatus('缓存已迁移到新位置')
+      } catch (reason) {
+        saveCacheDir(previous)
+        setCacheStatus('')
+        setCacheError(String(reason))
+      }
+    } catch (reason) {
+      setCacheError(String(reason))
+    } finally {
+      setCacheBusy(false)
+    }
+  }
+
+  const resetCacheDir = async () => {
+    if (!isTauri() || cacheBusy) return
+    const previous = cacheDir
+    setCacheBusy(true)
+    setCacheStatus('正在迁移缓存…')
+    setCacheError('')
+    try {
+      saveCacheDir('')
+      const path = await invoke<string>('set_cache_dir', { dir: null })
+      setCacheDir('')
+      setCachePath(path)
+      setCacheStatus('已恢复默认缓存位置')
+    } catch (reason) {
+      saveCacheDir(previous)
+      setCacheStatus('')
+      setCacheError(String(reason))
+    } finally {
+      setCacheBusy(false)
+    }
+  }
+
+  const cleanCache = async () => {
+    if (!isTauri() || cacheBusy) return
+    setCacheBusy(true)
+    setCacheStatus('正在清理…')
+    setCacheError('')
+    try {
+      const count = await invoke<number>('cleanup_attachments', { keep: liveRefs() })
+      setCacheStatus(count ? `已清理 ${count} 个无引用文件` : '没有可清理的文件')
+    } catch (reason) {
+      setCacheStatus('')
+      setCacheError(String(reason))
+    } finally {
+      setCacheBusy(false)
+    }
   }
 
   return (
@@ -217,13 +318,71 @@ export function SettingsSheet({
                 </Button>
               </div>
             </div>
+
+            <div className="settings-row">
+              <span className="settings-label">
+                附件缓存位置
+                <span className="settings-hint">
+                  {cacheDir ? '缓存在自定义文件夹' : '默认在应用数据目录'}
+                </span>
+              </span>
+              <div className="settings-actions">
+                {cacheDir ? (
+                  <Button
+                    variant="glass"
+                    size="md"
+                    data-lg-no-drag
+                    disabled={cacheBusy}
+                    onClick={() => void resetCacheDir()}
+                  >
+                    恢复默认
+                  </Button>
+                ) : null}
+                <Button
+                  variant="glass"
+                  size="md"
+                  data-lg-no-drag
+                  disabled={cacheBusy || !isTauri()}
+                  onClick={() => void chooseCacheDir()}
+                >
+                  选择…
+                </Button>
+              </div>
+            </div>
+
+            <div className="settings-row">
+              <span className="settings-label">
+                清理附件缓存
+                <span className="settings-hint">
+                  删除没有被任何便笺引用的附件；刚导入的会保留几分钟
+                </span>
+              </span>
+              <Button
+                variant="glass"
+                size="md"
+                data-lg-no-drag
+                disabled={cacheBusy || !isTauri()}
+                onClick={() => void cleanCache()}
+              >
+                立即清理
+              </Button>
+            </div>
           </div>
           {saveDir ? (
             <p className="settings-path" title={saveDir}>
+              <span className="settings-path-label">保存位置</span>
               {saveDir}
             </p>
           ) : null}
           {dirError ? <p className="settings-error">{dirError}</p> : null}
+          {cachePath ? (
+            <p className="settings-path" title={cachePath}>
+              <span className="settings-path-label">附件缓存位置</span>
+              {cachePath}
+            </p>
+          ) : null}
+          {cacheStatus ? <p className="settings-note">{cacheStatus}</p> : null}
+          {cacheError ? <p className="settings-error">{cacheError}</p> : null}
         </section>
 
         <section className="settings-group" aria-labelledby="settings-about">

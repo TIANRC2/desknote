@@ -221,6 +221,41 @@ input {
   pointer-events: none;
 }
 
+/* 非图片附件在正文里显示成一枚文件名卡片 */
+.ProseMirror .note-file {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 280px;
+  margin: 2px 3px;
+  padding: 3px 9px;
+  vertical-align: middle;
+  border-radius: 6px;
+  background: #f1f2f5;
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, 0.07);
+  color: var(--ink);
+  font-size: 12.5px;
+  line-height: 1.5;
+  white-space: nowrap;
+  overflow: hidden;
+  transition: box-shadow 0.15s ease;
+}
+
+.ProseMirror .note-file::before {
+  content: "";
+  flex: none;
+  width: 13px;
+  height: 13px;
+  background: currentColor;
+  opacity: 0.45;
+  -webkit-mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.1z'/%3E%3Cpath d='M9.5 1.8v3.3h3.3'/%3E%3C/svg%3E") center / contain no-repeat;
+  mask: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16' fill='none' stroke='black' stroke-width='1.3' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M9.5 1.8H4.2a1 1 0 0 0-1 1v10.4a1 1 0 0 0 1 1h7.6a1 1 0 0 0 1-1V5.1z'/%3E%3Cpath d='M9.5 1.8v3.3h3.3'/%3E%3C/svg%3E") center / contain no-repeat;
+}
+
+.ProseMirror .note-file.ProseMirror-selectednode {
+  box-shadow: 0 0 0 2px var(--accent), 0 0 0 5px rgba(11, 99, 246, 0.13);
+}
+
 /* click a thumbnail to open the image and look at it */
 .image-preview {
   position: fixed;
@@ -667,6 +702,12 @@ input {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
+}
+
+.settings-path-label {
+  margin-right: 6px;
+  color: var(--ink-2);
+  font-weight: 600;
 }
 
 .settings-error {

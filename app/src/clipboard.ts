@@ -3,10 +3,13 @@ import { DOMSerializer } from '@tiptap/pm/model'
 import { invoke } from '@tauri-apps/api/core'
 import { selectedImagePositions } from './extensions'
 
+export type ClipboardFile = { name: string; file: string }
+
 export type ClipboardPayload = {
   html: string
   text: string
   images: string[]
+  files: ClipboardFile[]
 }
 
 export function isTauri() {
@@ -31,7 +34,7 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
     }
 
     if (holder.childNodes.length) {
-      return { html: holder.innerHTML, text: '', images }
+      return { html: holder.innerHTML, text: '', images, files: [] }
     }
   }
 
@@ -45,10 +48,14 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
   )
 
   const images: string[] = []
+  const files: ClipboardFile[] = []
   slice.content.descendants(node => {
     const src = node.attrs.src
     if (node.type.name === 'image' && typeof src === 'string' && src.startsWith('data:image/')) {
       images.push(src)
+    }
+    if (node.type.name === 'file' && typeof node.attrs.file === 'string' && node.attrs.file) {
+      files.push({ name: String(node.attrs.name || '文件'), file: node.attrs.file })
     }
   })
 
@@ -56,6 +63,7 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
     html: holder.innerHTML,
     text: editor.state.doc.textBetween(from, to, '\n'),
     images,
+    files,
   }
 }
 
