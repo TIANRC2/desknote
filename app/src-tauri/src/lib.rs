@@ -13,7 +13,7 @@ use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::Manager;
-use windows::core::{w, IUnknown, PCWSTR, PWSTR};
+use windows::core::{w, HSTRING, IUnknown, PCWSTR, PWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
     COINIT_APARTMENTTHREADED,
@@ -23,8 +23,9 @@ use windows::Win32::UI::Controls::Dialogs::{
     OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
 };
+use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
 #[derive(Serialize)]
 struct OpenedNote {
@@ -174,6 +175,26 @@ fn copy_selection(
 #[tauri::command(async)]
 fn import_attachment(app: tauri::AppHandle, data: String) -> Result<String, String> {
     attachments::import(&app, &data)
+}
+
+// 缓存文件按内容哈希命名、没有扩展名，先按原文件名复制到临时目录再交给系统
+#[tauri::command(async)]
+fn open_attachment(app: tauri::AppHandle, file: String, name: String) -> Result<(), String> {
+    let source =
+        attachments::resolve(&app, &file).ok_or_else(|| "附件不存在或已被清理".to_string())?;
+    let dir = std::env::temp_dir().join("desknote-open").join(&file);
+    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let target = dir.join(clipboard::safe_file_name(&name));
+    std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+
+    let target = HSTRING::from(target.as_os_str());
+    // ShellExecuteW 的返回值大于 32 才算打开成功
+    if unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) }.0 as usize > 32
+    {
+        Ok(())
+    } else {
+        Err("系统里没有能打开这个文件的应用".to_string())
+    }
 }
 
 #[tauri::command]
@@ -409,6 +430,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             copy_selection,
             import_attachment,
+            open_attachment,
             save_note,
             open_note,
             hide_clipboard,

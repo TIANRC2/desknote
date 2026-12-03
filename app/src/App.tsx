@@ -71,6 +71,7 @@ function Notepad() {
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [closePrompt, setClosePrompt] = useState(false)
   const [pendingInstall, setPendingInstall] = useState<(() => Promise<void>) | null>(null)
+  const [menuFile, setMenuFile] = useState<{ file: string; name: string } | null>(null)
 
   const editorRef = useRef<TiptapEditor | null>(null)
   const findInputRef = useRef<HTMLInputElement>(null)
@@ -409,6 +410,14 @@ function Notepad() {
     editorRef.current?.chain().focus().selectAll().run()
   }
 
+  const openAttachment = (attachment: { file: string; name: string }) => {
+    if (!isTauri()) return
+    void invoke('open_attachment', attachment).catch(error => {
+      console.error('open attachment failed', error)
+      window.alert(`打开失败：${String(error)}`)
+    })
+  }
+
   return (
     <div className="app">
       <div className="topbar">
@@ -561,7 +570,22 @@ function Notepad() {
       <ContextMenu
         className="editor-area"
         aria-label="便笺菜单"
+        onContextMenu={event => {
+          const target = event.target instanceof Element ? event.target : null
+          const chip = target?.closest<HTMLElement>('.note-file')
+          const key = chip?.dataset.file
+          setMenuFile(key ? { file: key, name: chip.dataset.name || '文件' } : null)
+        }}
         items={[
+          ...(menuFile
+            ? [
+                {
+                  label: '使用默认应用打开',
+                  onSelect: () => openAttachment(menuFile),
+                },
+                'separator' as const,
+              ]
+            : []),
           {
             label: (
               <>

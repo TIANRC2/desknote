@@ -149,7 +149,7 @@ fn write_files(app: &AppHandle, files: &[ClipFile], dir: &Path) -> Vec<PathBuf> 
         .collect()
 }
 
-fn safe_file_name(name: &str) -> String {
+pub(crate) fn safe_file_name(name: &str) -> String {
     let base = name.rsplit(['/', '\\']).next().unwrap_or_default();
     let cleaned: String = base
         .chars()
