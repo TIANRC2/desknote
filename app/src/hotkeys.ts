@@ -1,5 +1,6 @@
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './clipboard'
+import { persistSettings } from './settings'
 
 export const DEFAULT_COPY = 'Ctrl+Alt+Shift+C'
 export const DEFAULT_PASTE = 'Ctrl+Alt+Shift+V'
@@ -24,6 +25,7 @@ export async function saveHotkeys(hotkeys: Hotkeys) {
   localStorage.setItem(COPY_KEY, hotkeys.copy)
   localStorage.setItem(PASTE_KEY, hotkeys.paste)
   localStorage.setItem(OPEN_KEY, hotkeys.open)
+  persistSettings()
 }
 
 export async function applyHotkeys() {

@@ -3,6 +3,7 @@ mod clipboard;
 mod deliver;
 mod hud;
 mod panel;
+mod settings;
 
 use std::path::PathBuf;
 
@@ -361,7 +362,9 @@ pub fn run() {
             quit_app,
             hide_main,
             app_version,
-            choose_folder
+            choose_folder,
+            settings::load_settings,
+            settings::save_settings
         ])
         .run(tauri::generate_context!())
         .expect("error while building tauri application");

@@ -4,16 +4,20 @@ import './styles.css'
 import App from './App.tsx'
 import { Hud } from './Hud.tsx'
 import { ClipboardWindow } from './ClipboardWindow.tsx'
+import { hydrateSettings } from './settings.ts'
 
 const label =
   '__TAURI_INTERNALS__' in window ? getCurrentWebviewWindow().label : ''
 
-createRoot(document.getElementById('root')!).render(
-  label === 'hud' ? (
-    <Hud />
-  ) : label === 'clipboard' ? (
-    <ClipboardWindow />
-  ) : (
-    <App />
-  ),
-)
+// 先把磁盘上的设置读回 localStorage，组件里才能同步取用
+void hydrateSettings().finally(() => {
+  createRoot(document.getElementById('root')!).render(
+    label === 'hud' ? (
+      <Hud />
+    ) : label === 'clipboard' ? (
+      <ClipboardWindow />
+    ) : (
+      <App />
+    ),
+  )
+})
