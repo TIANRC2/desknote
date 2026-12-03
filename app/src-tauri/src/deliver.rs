@@ -23,15 +23,17 @@ use crate::panel;
 const COPY_ID: i32 = 0x0D5C;
 const PASTE_ID: i32 = 0x0D5D;
 const OPEN_ID: i32 = 0x0D5E;
+const SHOW_ID: i32 = 0x0D5F;
 const DEFAULT_COPY: &str = "Ctrl+Alt+Shift+C";
 const DEFAULT_PASTE: &str = "Ctrl+Alt+Shift+V";
 const DEFAULT_OPEN: &str = "Ctrl+Alt+Shift+B";
+const DEFAULT_SHOW: &str = "Ctrl+Alt+Shift+N";
 const LIMIT: usize = 5;
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static PAUSED: AtomicBool = AtomicBool::new(false);
-static DESIRED: Mutex<Option<(String, String, String)>> = Mutex::new(None);
+static DESIRED: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
 
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Payload {
@@ -180,11 +182,12 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
     result
 }
 
-pub fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), String> {
+pub fn set_hotkeys(copy: String, paste: String, open: String, show: String) -> Result<(), String> {
     let values = [
         copy.trim().to_string(),
         paste.trim().to_string(),
         open.trim().to_string(),
+        show.trim().to_string(),
     ];
 
     for value in &values {
@@ -200,7 +203,12 @@ pub fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), Stri
         }
     }
 
-    *DESIRED.lock().unwrap() = Some((values[0].clone(), values[1].clone(), values[2].clone()));
+    *DESIRED.lock().unwrap() = Some((
+        values[0].clone(),
+        values[1].clone(),
+        values[2].clone(),
+        values[3].clone(),
+    ));
     Ok(())
 }
 
@@ -214,10 +222,11 @@ pub fn listen(app: AppHandle) {
         DEFAULT_COPY.to_string(),
         DEFAULT_PASTE.to_string(),
         DEFAULT_OPEN.to_string(),
+        DEFAULT_SHOW.to_string(),
     ));
 
     std::thread::spawn(move || {
-        let mut registered: Option<(String, String, String)> = None;
+        let mut registered: Option<(String, String, String, String)> = None;
 
         loop {
             panel::observe_foreground();
@@ -234,6 +243,7 @@ pub fn listen(app: AppHandle) {
                     let _ = UnregisterHotKey(None, COPY_ID);
                     let _ = UnregisterHotKey(None, PASTE_ID);
                     let _ = UnregisterHotKey(None, OPEN_ID);
+                    let _ = UnregisterHotKey(None, SHOW_ID);
                 }
                 registered = None;
 
@@ -241,6 +251,7 @@ pub fn listen(app: AppHandle) {
                     let copy_ok = register_hotkey(&desired.0, COPY_ID);
                     let paste_ok = register_hotkey(&desired.1, PASTE_ID);
                     let open_ok = register_hotkey(&desired.2, OPEN_ID);
+                    let show_ok = register_hotkey(&desired.3, SHOW_ID);
                     if !copy_ok {
                         log::error!("复制快捷键 {} 注册失败，可能已被占用", desired.0);
                         hud::status(&app, &format!("复制快捷键 {} 注册失败", desired.0));
@@ -250,12 +261,16 @@ pub fn listen(app: AppHandle) {
                     } else if !open_ok {
                         log::error!("打开剪贴栏快捷键 {} 注册失败，可能已被占用", desired.2);
                         hud::status(&app, &format!("打开剪贴栏快捷键 {} 注册失败", desired.2));
+                    } else if !show_ok {
+                        log::error!("显示便笺快捷键 {} 注册失败，可能已被占用", desired.3);
+                        hud::status(&app, &format!("显示便笺快捷键 {} 注册失败", desired.3));
                     } else {
                         log::info!(
-                            "快捷键已更新：{} / {} / {}",
+                            "快捷键已更新：{} / {} / {} / {}",
                             desired.0,
                             desired.1,
-                            desired.2
+                            desired.2,
+                            desired.3
                         );
                     }
                     registered = Some(desired);
@@ -274,6 +289,8 @@ pub fn listen(app: AppHandle) {
                         on_paste(&app);
                     } else if msg.wParam.0 == OPEN_ID as usize {
                         on_open(&app);
+                    } else if msg.wParam.0 == SHOW_ID as usize {
+                        crate::show_main(&app);
                     }
                 }
             }
@@ -592,6 +609,7 @@ mod tests {
         assert_eq!(modifiers.0 & !MOD_NOREPEAT.0, MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0);
         assert_eq!(key, 'V' as u32);
 
+        assert_eq!(parse_hotkey(DEFAULT_SHOW).unwrap().1, 'N' as u32);
         assert_eq!(parse_hotkey("Ctrl+Shift+F12").unwrap().1, 0x7B);
         assert_eq!(parse_hotkey("Win+Space").unwrap().1, 0x20);
         assert!(parse_hotkey("V").is_none());

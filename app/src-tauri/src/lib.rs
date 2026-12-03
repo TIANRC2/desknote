@@ -218,8 +218,8 @@ fn clear_stash(app: tauri::AppHandle) {
 }
 
 #[tauri::command]
-fn set_hotkeys(copy: String, paste: String, open: String) -> Result<(), String> {
-    deliver::set_hotkeys(copy, paste, open)
+fn set_hotkeys(copy: String, paste: String, open: String, show: String) -> Result<(), String> {
+    deliver::set_hotkeys(copy, paste, open, show)
 }
 
 #[tauri::command]
@@ -364,7 +364,7 @@ fn pick_folder(app: &tauri::AppHandle) -> Result<Option<String>, String> {
     }
 }
 
-fn show_main(app: &tauri::AppHandle) {
+pub(crate) fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.unminimize();
         let _ = window.show();

@@ -21,6 +21,7 @@ const FIELDS: { key: Field; label: string; hint: string }[] = [
   { key: 'copy', label: '复制到剪贴板', hint: '在便笺里按下' },
   { key: 'paste', label: '粘贴到光标处', hint: '在其他窗口按下' },
   { key: 'open', label: '打开剪贴栏', hint: '在任何窗口按下' },
+  { key: 'show', label: '打开便笺窗口', hint: '在任何窗口按下' },
 ]
 
 const normalizePath = (value: string) => value.replace(/\//g, '\\').toLowerCase()

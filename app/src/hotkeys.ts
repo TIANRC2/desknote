@@ -5,18 +5,21 @@ import { persistSettings } from './settings'
 export const DEFAULT_COPY = 'Ctrl+Alt+Shift+C'
 export const DEFAULT_PASTE = 'Ctrl+Alt+Shift+V'
 export const DEFAULT_OPEN = 'Ctrl+Alt+Shift+B'
+export const DEFAULT_SHOW = 'Ctrl+Alt+Shift+N'
 
 const COPY_KEY = 'desknote.hotkey.copy'
 const PASTE_KEY = 'desknote.hotkey.paste'
 const OPEN_KEY = 'desknote.hotkey.open'
+const SHOW_KEY = 'desknote.hotkey.show'
 
-export type Hotkeys = { copy: string; paste: string; open: string }
+export type Hotkeys = { copy: string; paste: string; open: string; show: string }
 
 export function loadHotkeys(): Hotkeys {
   return {
     copy: localStorage.getItem(COPY_KEY) || DEFAULT_COPY,
     paste: localStorage.getItem(PASTE_KEY) || DEFAULT_PASTE,
     open: localStorage.getItem(OPEN_KEY) || DEFAULT_OPEN,
+    show: localStorage.getItem(SHOW_KEY) || DEFAULT_SHOW,
   }
 }
 
@@ -25,6 +28,7 @@ export async function saveHotkeys(hotkeys: Hotkeys) {
   localStorage.setItem(COPY_KEY, hotkeys.copy)
   localStorage.setItem(PASTE_KEY, hotkeys.paste)
   localStorage.setItem(OPEN_KEY, hotkeys.open)
+  localStorage.setItem(SHOW_KEY, hotkeys.show)
   persistSettings()
 }
 
