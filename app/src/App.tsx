@@ -3,6 +3,8 @@ import { Button, ContextMenu, Glass, Menu, Modal, SearchField, Toolbar, ToolbarT
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { LogicalSize } from '@tauri-apps/api/dpi'
+import type { PhysicalSize } from '@tauri-apps/api/dpi'
 import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
 import { attachmentRefs } from './editor-utils'
@@ -63,6 +65,7 @@ function Notepad() {
   })
   const [editorFocused, setEditorFocused] = useState(true)
   const [zoom, setZoom] = useState(1)
+  const [collapsed, setCollapsed] = useState(false)
   const [findOpen, setFindOpen] = useState(false)
   const [findLeaving, setFindLeaving] = useState(false)
   const [findQuery, setFindQuery] = useState('')
@@ -77,6 +80,9 @@ function Notepad() {
   const findInputRef = useRef<HTMLInputElement>(null)
   // 和编辑器内容比对来判断是否有未保存修改：编辑器就绪时也会触发一次 onChange
   const savedHtmlRef = useRef('')
+  // 收纳前的窗口尺寸和最大化状态，展开时还原
+  const expandedSizeRef = useRef<PhysicalSize | null>(null)
+  const expandedMaxRef = useRef(false)
 
   const openFile = useCallback(async () => {
     try {
@@ -122,6 +128,35 @@ function Notepad() {
       console.error('new window failed', error)
     }
   }, [])
+
+  // 收纳：隐藏工具栏并把窗口缩成一小块，内容随 CSS 一起缩小；再按一次还原
+  const toggleCollapsed = useCallback(async () => {
+    const next = !collapsed
+    setCollapsed(next)
+    if (!isTauri()) return
+    const win = getCurrentWebviewWindow()
+    try {
+      if (next) {
+        expandedSizeRef.current = await win.innerSize()
+        expandedMaxRef.current = await win.isMaximized()
+        // 最大化时改尺寸不生效，先还原
+        if (expandedMaxRef.current) await win.unmaximize()
+        // 连系统标题栏一起去掉，只留正文
+        await win.setDecorations(false)
+        // 主窗口默认最小 640×480，先放宽才能缩到收纳尺寸
+        await win.setMinSize(new LogicalSize(220, 150))
+        await win.setSize(new LogicalSize(220, 150))
+      } else {
+        await win.setDecorations(true)
+        // 先还原尺寸再恢复最小尺寸，免得窗口先被撑到最小再跳回来
+        if (expandedSizeRef.current) await win.setSize(expandedSizeRef.current)
+        await win.setMinSize(new LogicalSize(640, 480))
+        if (expandedMaxRef.current) await win.maximize()
+      }
+    } catch (error) {
+      console.error('resize failed', error)
+    }
+  }, [collapsed])
 
   const finishClose = useCallback(async () => {
     const current = getCurrentWebviewWindow()
@@ -343,6 +378,8 @@ function Notepad() {
 
       if (key === 'f') {
         event.preventDefault()
+        // 收纳时工具栏是隐藏的，查找框在工具栏里，先展开
+        if (collapsed) void toggleCollapsed()
         openFind()
         requestAnimationFrame(() => {
           findInputRef.current?.focus()
@@ -369,6 +406,12 @@ function Notepad() {
         return
       }
 
+      if (key === 'm' && event.shiftKey) {
+        event.preventDefault()
+        void toggleCollapsed()
+        return
+      }
+
       if (key === '0') {
         event.preventDefault()
         setZoom(1)
@@ -389,7 +432,7 @@ function Notepad() {
 
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [saveFile, openFile, openFind, newWindow])
+  }, [saveFile, openFile, openFind, newWindow, collapsed, toggleCollapsed])
 
   useEffect(() => {
     const onWheel = (event: WheelEvent) => {
@@ -421,7 +464,9 @@ function Notepad() {
   }
 
   return (
-    <div className="app">
+    <div className={`app${collapsed ? ' is-collapsed' : ''}`}>
+      {/* 收纳时没有系统标题栏，顶部留一条透明区域拖动窗口 */}
+      {collapsed && <div className="collapse-grip" data-tauri-drag-region />}
       <div className="topbar">
         <Toolbar
           className="top-toolbar"

@@ -78,6 +78,7 @@
 | `Ctrl+S` / `Ctrl+O` | 保存 / 打开 HTML 便笺 |
 | `Ctrl+N` | 新建便笺窗口 |
 | `Ctrl+F` | 查找；`Enter` 下一个，`Shift+Enter` 上一个，`Esc` 关闭 |
+| `Ctrl+Shift+M` | 收纳 / 展开：隐藏所有按钮，窗口和内容一起缩小 |
 | `Ctrl+C` / `Ctrl+A` / `Ctrl+V` | 复制 / 全选 / 粘贴 |
 | `Ctrl+B` / `Ctrl+I` | 加粗 / 斜体 |
 | `Ctrl+Z` / `Ctrl+Shift+Z` | 撤销 / 重做 |

@@ -146,6 +146,31 @@ export const SelectedImages = Extension.create({
         },
 
         props: {
+          // 图片多选存在插件状态里，不在 ProseMirror 选区里：
+          // 不拦截的话 Backspace 只会删光标旁边的图（往往是没选中的那张）
+          handleKeyDown(view, event) {
+            if (event.key !== 'Backspace' && event.key !== 'Delete') return false
+            const positions = selectedImagePositions(view.state)
+            if (!positions.length) return false
+
+            const { from, to, empty } = view.state.selection
+            const ranges = positions.flatMap(pos => {
+              const node = view.state.doc.nodeAt(pos)
+              if (!node) return []
+              // 已经落在文字选区里的图会跟着选区一起删，别重复删
+              if (!empty && pos >= from && pos + node.nodeSize <= to) return []
+              return [{ from: pos, to: pos + node.nodeSize }]
+            })
+            if (!empty) ranges.push({ from, to })
+
+            const tr = view.state.tr
+            for (const range of ranges.sort((a, b) => b.from - a.from)) {
+              tr.delete(range.from, range.to)
+            }
+            view.dispatch(tr)
+            return true
+          },
+
           decorations(state) {
             const positions = new Set<number>(
               selectedImagesKey.getState(state) ?? [],
