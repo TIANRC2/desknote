@@ -672,6 +672,7 @@ function Notepad() {
         open={settingsOpen}
         onOpenChange={setSettingsOpen}
         liveRefs={() => (editorRef.current ? attachmentRefs(editorRef.current) : [])}
+        onInstall={requestInstall}
       />
 
       <UpdateDock onInstall={requestInstall} />

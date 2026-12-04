@@ -709,6 +709,7 @@ input {
 
 .settings-actions {
   display: flex;
+  align-items: center;
   flex: none;
   gap: 8px;
 }
@@ -1204,7 +1205,7 @@ input {
 .update-dock {
   position: absolute;
   right: 16px;
-  bottom: 48px;
+  bottom: 14px;
   z-index: 25;
 }
 

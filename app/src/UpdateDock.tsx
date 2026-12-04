@@ -1,8 +1,5 @@
-import { useEffect, useState } from 'react'
 import { Button, Menu } from 'glisse'
-import { check } from '@tauri-apps/plugin-updater'
-import type { Update } from '@tauri-apps/plugin-updater'
-import { isTauri } from './clipboard'
+import { useUpdater } from './updater'
 
 function UpdateIcon() {
   return (
@@ -22,60 +19,15 @@ function UpdateIcon() {
   )
 }
 
-/** 左下角的更新入口：检查、下载、重启安装。重启前是否有未保存内容由 App 判断。 */
+/** 右下角的更新入口：检查、下载、重启安装。重启前是否有未保存内容由 App 判断。 */
 export function UpdateDock({
   onInstall,
 }: {
   onInstall: (install: () => Promise<void>) => void
 }) {
-  const [update, setUpdate] = useState<Update | null>(null)
-  const [phase, setPhase] = useState<'available' | 'downloading' | 'ready'>('available')
-  const [percent, setPercent] = useState(0)
-
-  useEffect(() => {
-    if (!isTauri() || !import.meta.env.PROD) return
-    let alive = true
-    void check()
-      .then(found => {
-        if (alive && found) setUpdate(found)
-      })
-      .catch(error => console.warn('更新检查失败', error))
-    return () => {
-      alive = false
-    }
-  }, [])
+  const { update, phase, percent, download, ignore } = useUpdater()
 
   if (!update) return null
-
-  const install = () => update.install()
-
-  const ignore = () => {
-    void update.close()
-    setUpdate(null)
-  }
-
-  const download = async () => {
-    setPhase('downloading')
-    setPercent(0)
-    let total = 0
-    let received = 0
-    try {
-      await update.download(event => {
-        if (event.event === 'Started') {
-          total = event.data.contentLength ?? 0
-        } else if (event.event === 'Progress') {
-          received += event.data.chunkLength
-          if (total) setPercent(Math.min(99, Math.round((received / total) * 100)))
-        } else {
-          setPercent(100)
-        }
-      })
-      setPhase('ready')
-    } catch (error) {
-      console.warn('下载更新失败', error)
-      setPhase('available')
-    }
-  }
 
   return (
     <div className="update-dock">
@@ -113,7 +65,7 @@ export function UpdateDock({
           className="update-bar"
           variant="filled"
           tint="#ffd60a"
-          onClick={() => onInstall(install)}
+          onClick={() => onInstall(() => update.install())}
         >
           重启以更新
         </Button>

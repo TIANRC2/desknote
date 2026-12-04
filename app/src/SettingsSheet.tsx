@@ -3,6 +3,7 @@ import { Button, SegmentedControl, Sheet } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './clipboard'
+import { useUpdater } from './updater'
 import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
 import {
@@ -30,15 +31,26 @@ export function SettingsSheet({
   open,
   onOpenChange,
   liveRefs,
+  onInstall,
 }: {
   open: boolean
   onOpenChange: (open: boolean) => void
   liveRefs: () => string[]
+  onInstall: (install: () => Promise<void>) => void
 }) {
   const [hotkeys, setHotkeys] = useState<Hotkeys>(loadHotkeys)
   const [recording, setRecording] = useState<Field | null>(null)
   const [error, setError] = useState('')
   const [version, setVersion] = useState('0.1.0')
+  const {
+    update,
+    phase,
+    percent,
+    checked,
+    error: updateError,
+    check: checkUpdate,
+    download: downloadUpdate,
+  } = useUpdater()
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
@@ -393,9 +405,48 @@ export function SettingsSheet({
           <div className="settings-rows">
             <div className="settings-row">
               <span className="settings-label">版本</span>
-              <span className="settings-value">{version}</span>
+              <div className="settings-actions">
+                <span className="settings-value">{version}</span>
+                {phase === 'ready' && update ? (
+                  <Button
+                    variant="glass"
+                    size="md"
+                    data-lg-no-drag
+                    onClick={() => onInstall(() => update.install())}
+                  >
+                    重启以更新
+                  </Button>
+                ) : (
+                  <Button
+                    variant="glass"
+                    size="md"
+                    data-lg-no-drag
+                    disabled={phase === 'checking' || phase === 'downloading' || !isTauri()}
+                    onClick={() => void (phase === 'available' ? downloadUpdate() : checkUpdate())}
+                  >
+                    {phase === 'downloading'
+                      ? `下载中 ${percent}%`
+                      : phase === 'checking'
+                        ? '检查中…'
+                        : phase === 'available'
+                          ? '下载更新'
+                          : '检查更新'}
+                  </Button>
+                )}
+              </div>
             </div>
           </div>
+          {updateError ? <p className="settings-error">{updateError}</p> : null}
+          {!updateError && update ? (
+            <p className="settings-note">
+              {phase === 'ready'
+                ? `新版本 ${update.version} 已下载，重启后完成更新`
+                : `发现新版本 ${update.version}`}
+            </p>
+          ) : null}
+          {!updateError && !update && checked ? (
+            <p className="settings-note">已是最新版本</p>
+          ) : null}
         </section>
       </div>
       {scroll ? <SpringScrollbar scroller={scroll.scroller} host={scroll.host} /> : null}
