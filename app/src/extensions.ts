@@ -92,12 +92,19 @@ export function imagePosFromDom(editor: Editor, dom: HTMLElement): number | null
   return found
 }
 
-export function setImageSelection(editor: Editor, positions: number[]) {
+// range 是同时选中的文字：框选会同时框到文字和图片，两部分都要保留
+export function setImageSelection(
+  editor: Editor,
+  positions: number[],
+  range?: { from: number; to: number },
+) {
   const next = new Set(positions)
   const first = Array.from(next).sort((a, b) => a - b)[0]
   const tr = editor.state.tr.setMeta(selectedImagesKey, next)
 
-  if (first !== undefined) {
+  if (range) {
+    tr.setSelection(TextSelection.create(editor.state.doc, range.from, range.to))
+  } else if (first !== undefined) {
     tr.setSelection(TextSelection.near(editor.state.doc.resolve(first), -1))
   }
 

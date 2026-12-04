@@ -295,6 +295,7 @@ input {
 .image-preview-actions {
   display: flex;
   align-items: center;
+  gap: 6px;
   pointer-events: auto;
 }
 

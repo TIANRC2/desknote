@@ -5,7 +5,7 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { invoke } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
-import { Button } from 'glisse'
+import { Button, ContextMenu } from 'glisse'
 import { DrawSurface, PEN_BY_ID, PENS, Toolbar, toPng, useDrawing } from 'drawesome'
 import type { Stroke, ToolId, ToolState } from 'drawesome'
 import 'drawesome/styles.css'
@@ -22,7 +22,7 @@ import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { fileToDataUrl, isImageFile } from './image'
-import { copySelection, isTauri } from './clipboard'
+import { copyImage, copySelection, isTauri } from './clipboard'
 import { listen } from '@tauri-apps/api/event'
 
 type Props = {
@@ -72,6 +72,22 @@ export function Editor({
   const closePreview = useCallback(() => {
     setPreview(null)
     editorRef.current?.commands.focus()
+  }, [])
+
+  // 大图浮层里左右方向键切到便笺里的上一张/下一张图片
+  const shiftPreview = useCallback((step: number) => {
+    const ed = editorRef.current
+    setPreview(current => {
+      if (!ed || !current) return current
+      const positions: number[] = []
+      ed.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'image') positions.push(pos)
+      })
+      const index = positions.indexOf(current.pos)
+      const pos = positions[index + step]
+      const src = pos === undefined ? null : ed.state.doc.nodeAt(pos)?.attrs.src
+      return index >= 0 && src ? { src, pos } : current
+    })
   }, [])
 
   // 编辑后把标注合成进原图，替换便笺里这张图片
@@ -323,11 +339,40 @@ export function Editor({
       onSelectionRef.current(selectionInfo(ed))
     }
 
+    // 文字按行取位置：直接用矩形角点问 ProseMirror，矩形上下越出内容时
+    // 端点会被吸附到文档末尾，把没框到的行也选上
+    const textRangeIn = (rect: {
+      left: number
+      top: number
+      right: number
+      bottom: number
+    }) => {
+      let from = Infinity
+      let to = -Infinity
+      const walker = document.createTreeWalker(ed.view.dom, NodeFilter.SHOW_TEXT)
+      for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+        const range = document.createRange()
+        range.selectNodeContents(node)
+        for (const line of Array.from(range.getClientRects())) {
+          const left = Math.max(line.left, rect.left)
+          const right = Math.min(line.right, rect.right)
+          const top = Math.max(line.top, rect.top)
+          const bottom = Math.min(line.bottom, rect.bottom)
+          if (left > right || top > bottom) continue
+          const y = (top + bottom) / 2
+          const a = ed.view.posAtCoords(clampPoint(left, y))
+          const b = ed.view.posAtCoords(clampPoint(right, y))
+          if (a) from = Math.min(from, a.pos)
+          if (b) to = Math.max(to, b.pos)
+        }
+      }
+      return from <= to ? { from, to } : null
+    }
+
     const applyRange = (
       start: { x: number; y: number },
       end: { x: number; y: number },
     ) => {
-      const doc = ed.state.doc
       const rect = {
         left: Math.min(start.x, end.x),
         top: Math.min(start.y, end.y),
@@ -335,31 +380,14 @@ export function Editor({
         bottom: Math.max(start.y, end.y),
       }
 
-      // 用矩形自身的左上/右下角取位置：拖动起止点会被吸附到离它最近的一行，
-      // 两个端点都落在文字下方时文字就漏选了，拖动方向不同结果也不同
-      const a = ed.view.posAtCoords(clampPoint(rect.left, rect.top))
-      const b = ed.view.posAtCoords(clampPoint(rect.right, rect.bottom))
-      if (!a && !b) return
-
-      let from = a?.pos ?? b!.pos
-      let to = b?.pos ?? a!.pos
-      if (from > to) [from, to] = [to, from]
-
-      // 框到的图片也并进来，避免坐标正好落在图片内部时选不中
-      for (const pos of imagePositionsIn(imagesInRect(rect))) {
-        const node = doc.nodeAt(pos)
-        if (!node) continue
-        from = Math.min(from, pos)
-        to = Math.max(to, pos + node.nodeSize)
-      }
-
-      const safeFrom = Math.min(Math.max(from, 0), doc.content.size)
-      const safeTo = Math.min(Math.max(to, 0), doc.content.size)
+      // 文字和图片分开取：框到哪行文字就选哪行，框到哪张图就选哪张图，
+      // 中间的图片不会因为夹在文本选区里被带上
+      const images = imagePositionsIn(imagesInRect(rect))
+      const text = textRangeIn(rect)
+      if (!images.length && !text) return
 
       try {
-        const selection = TextSelection.create(doc, safeFrom, safeTo)
-        ed.view.dispatch(ed.state.tr.setSelection(selection))
-        ed.view.focus()
+        setImageSelection(ed, images, text ?? undefined)
         onSelectionRef.current(selectionInfo(ed))
       } catch {
         // 端点落在图片内部时无法构造文本选区，退回光标
@@ -480,9 +508,11 @@ export function Editor({
 
       {preview && (
         <ImageViewer
+          key={preview.pos}
           src={preview.src}
           onClose={closePreview}
           onSave={savePreview}
+          onShift={shiftPreview}
         />
       )}
     </div>
@@ -632,10 +662,12 @@ function ImageViewer({
   src,
   onClose,
   onSave,
+  onShift,
 }: {
   src: string
   onClose: () => void
   onSave: (src: string) => void
+  onShift: (step: number) => void
 }) {
   const [scale, setScale] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
@@ -647,6 +679,10 @@ function ImageViewer({
   const dragRef = useRef<{ x: number; y: number; ox: number; oy: number } | null>(
     null,
   )
+
+  const copy = useCallback(() => {
+    void copyImage(src).catch(error => console.error('copy image failed', error))
+  }, [src])
 
   const baseDrawing = useDrawing()
   const [annotations, setAnnotations] = useState<Annotation[]>([])
@@ -730,6 +766,21 @@ function ImageViewer({
 
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
+      if ((event.ctrlKey || event.metaKey) && event.key.toLowerCase() === 'c') {
+        // 正在输入标注文字时把复制留给输入框
+        if (textDraft) return
+        event.preventDefault()
+        copy()
+        return
+      }
+      if (event.key === 'ArrowLeft' || event.key === 'ArrowRight') {
+        // 标注和输入文字时方向键归它们自己用
+        if (editing || textDraft) return
+        event.preventDefault()
+        event.stopPropagation()
+        onShift(event.key === 'ArrowLeft' ? -1 : 1)
+        return
+      }
       if (event.key !== 'Escape') return
       event.preventDefault()
       event.stopPropagation()
@@ -745,7 +796,7 @@ function ImageViewer({
     }
     document.addEventListener('keydown', onKey, true)
     return () => document.removeEventListener('keydown', onKey, true)
-  }, [onClose, textDraft, editing])
+  }, [onClose, onShift, textDraft, editing, copy])
 
   // React 的 onWheel 是 passive 的，preventDefault 拦不住，自己挂原生监听
   useEffect(() => {
@@ -968,6 +1019,21 @@ function ImageViewer({
   }
 
   return (
+    <ContextMenu
+      aria-label="图片菜单"
+      // 浮层盖在便笺上，右键菜单别落到下面的编辑器
+      onContextMenu={event => event.stopPropagation()}
+      items={[
+        {
+          label: (
+            <>
+              复制图片<span className="ctx-hint">Ctrl+C</span>
+            </>
+          ),
+          onSelect: copy,
+        },
+      ]}
+    >
     <div
       ref={overlayRef}
       className={`image-preview${editing && spaceDown ? ' is-panning' : ''}`}
@@ -1112,6 +1178,18 @@ function ImageViewer({
               )
             }
           />
+          <Button
+            size="md"
+            aria-label="复制图片"
+            title="复制图片 (Ctrl+C)"
+            onClick={copy}
+            icon={
+              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
+                <rect x="5.4" y="5.4" width="8" height="8" rx="1.6" />
+                <path d="M10.6 5.4V4.2a1.6 1.6 0 0 0-1.6-1.6H4.2a1.6 1.6 0 0 0-1.6 1.6v4.8a1.6 1.6 0 0 0 1.6 1.6h1.2" />
+              </svg>
+            }
+          />
         </div>
         <div className="zoom-cluster">
           <Button
@@ -1226,5 +1304,6 @@ function ImageViewer({
         </div>
       )}
     </div>
+    </ContextMenu>
   )
 }

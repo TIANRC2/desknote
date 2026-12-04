@@ -20,21 +20,18 @@ export function attachmentRefs(editor: Editor): string[] {
 }
 
 export function selectionInfo(editor: Editor): SelectionInfo {
-  const custom = selectedImagePositions(editor.state)
-  if (custom.length) {
-    return { text: false, chars: 0, images: custom.length, files: 0 }
+  // 框选可能同时选中图片和文字，两边都要算
+  const images = new Set(selectedImagePositions(editor.state))
+  const { from, to, empty } = editor.state.selection
+
+  let files = 0
+  if (!empty) {
+    editor.state.doc.nodesBetween(from, to, (node, pos) => {
+      if (node.type.name === 'image') images.add(pos)
+      if (node.type.name === 'file') files += 1
+    })
   }
 
-  const { from, to, empty } = editor.state.selection
-  if (empty) return { text: false, chars: 0, images: 0, files: 0 }
-
-  let images = 0
-  let files = 0
-  editor.state.doc.nodesBetween(from, to, node => {
-    if (node.type.name === 'image') images += 1
-    if (node.type.name === 'file') files += 1
-  })
-
-  const chars = editor.state.doc.textBetween(from, to, '\n').trim().length
-  return { text: chars > 0, chars, images, files }
+  const chars = empty ? 0 : editor.state.doc.textBetween(from, to, '\n').trim().length
+  return { text: chars > 0, chars, images: images.size, files }
 }

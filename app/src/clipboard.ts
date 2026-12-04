@@ -17,60 +17,68 @@ export function isTauri() {
 }
 
 export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
-  const custom = selectedImagePositions(editor.state)
-
-  if (custom.length) {
-    const serializer = DOMSerializer.fromSchema(editor.schema)
-    const holder = document.createElement('div')
-    const images: string[] = []
-
-    for (const pos of custom) {
-      const node = editor.state.doc.nodeAt(pos)
-      if (node?.type.name !== 'image') continue
-      holder.appendChild(serializer.serializeNode(node))
-      if (typeof node.attrs.src === 'string' && node.attrs.src.startsWith('data:image/')) {
-        images.push(node.attrs.src)
-      }
-    }
-
-    if (holder.childNodes.length) {
-      return { html: holder.innerHTML, text: '', images, files: [] }
-    }
-  }
-
   const { from, to, empty } = editor.state.selection
-  if (empty) return null
+  const custom = selectedImagePositions(editor.state)
+  if (empty && !custom.length) return null
 
-  const slice = editor.state.doc.cut(from, to)
+  const serializer = DOMSerializer.fromSchema(editor.schema)
   const holder = document.createElement('div')
-  holder.appendChild(
-    DOMSerializer.fromSchema(editor.schema).serializeFragment(slice.content),
-  )
-
   const images: string[] = []
   const files: ClipboardFile[] = []
-  slice.content.descendants(node => {
-    const src = node.attrs.src
-    if (node.type.name === 'image' && typeof src === 'string' && src.startsWith('data:image/')) {
-      images.push(src)
-    }
-    if (node.type.name === 'file' && typeof node.attrs.file === 'string' && node.attrs.file) {
-      files.push({ name: String(node.attrs.name || '文件'), file: node.attrs.file })
-    }
-  })
 
-  return {
-    html: holder.innerHTML,
+  // 选区外的图片按文档顺序补在文字前后；选区内的图片已经跟着切片走了
+  const appendImage = (pos: number) => {
+    const node = editor.state.doc.nodeAt(pos)
+    if (node?.type.name !== 'image') return
+    holder.appendChild(serializer.serializeNode(node))
+    if (typeof node.attrs.src === 'string' && node.attrs.src.startsWith('data:image/')) {
+      images.push(node.attrs.src)
+    }
+  }
+  for (const pos of custom) if (empty || pos < from) appendImage(pos)
+
+  let text = ''
+  if (!empty) {
+    const slice = editor.state.doc.cut(from, to)
+    holder.appendChild(serializer.serializeFragment(slice.content))
+    slice.content.descendants(node => {
+      const src = node.attrs.src
+      if (node.type.name === 'image' && typeof src === 'string' && src.startsWith('data:image/')) {
+        images.push(src)
+      }
+      if (node.type.name === 'file' && typeof node.attrs.file === 'string' && node.attrs.file) {
+        files.push({ name: String(node.attrs.name || '文件'), file: node.attrs.file })
+      }
+    })
     // 段落之间的换行由 blockSeparator 补，段内 <br>（hardBreak）要自己补，否则纯文本粘出去会连成一行
-    text: editor.state.doc.textBetween(
+    text = editor.state.doc.textBetween(
       from,
       to,
       '\n',
       node => (node.type.name === 'hardBreak' ? '\n' : ''),
-    ),
-    images,
-    files,
+    )
   }
+
+  for (const pos of custom) if (!empty && pos > to) appendImage(pos)
+
+  if (!holder.childNodes.length) return null
+  return { html: holder.innerHTML, text, images, files }
+}
+
+// 复制单张图片：走和“选中图片复制”同一条路，桌面程序拿到的是临时文件 + HTML
+export async function copyImage(src: string): Promise<void> {
+  if (isTauri()) {
+    await invoke('copy_selection', {
+      html: `<img src="${src}" alt="">`,
+      text: '',
+      images: [src],
+      files: [],
+    })
+    return
+  }
+
+  const blob = await (await fetch(src)).blob()
+  await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
 }
 
 export async function copySelection(editor: Editor): Promise<void> {
