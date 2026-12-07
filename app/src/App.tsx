@@ -92,7 +92,9 @@ function Notepad() {
   // Esc 取消时输入框卸载也会触发 blur，用它挡住那次提交
   const cancelTitleRef = useRef(false)
 
-  const displayName = file?.name ?? untitledName ?? DEFAULT_NAME
+  // 标题栏和编辑框都只显示主文件名；改名时再补回原扩展名
+  const fullName = file?.name ?? untitledName ?? DEFAULT_NAME
+  const displayName = fullName.replace(/\.[^.\\/]+$/, '')
 
   const openFile = useCallback(async () => {
     try {
@@ -150,8 +152,10 @@ function Notepad() {
       setUntitledName(name)
       return
     }
+    // 原扩展名不出现在编辑框里，但改名时要保留，不能把便笺存成无后缀文件
+    const extension = fullName.slice(displayName.length)
     try {
-      const path = await invoke<string>('rename_note', { path: file.path, name })
+      const path = await invoke<string>('rename_note', { path: file.path, name: name + extension })
       setFile({ path, name: path.split(/[\\/]/).pop() ?? name })
     } catch (error) {
       console.error('rename failed', error)
