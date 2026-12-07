@@ -733,7 +733,7 @@ dependencies = [
 
 [[package]]
 name = "desknote"
-version = "0.4.6"
+version = "0.4.7"
 dependencies = [
  "base64 0.22.1",
  "log",
