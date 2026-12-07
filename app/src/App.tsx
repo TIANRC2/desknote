@@ -17,9 +17,10 @@ import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 import { SettingsSheet } from './SettingsSheet'
 import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
-import { applyAutoAddImage, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
+import { applyAutoAdd, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
 
 type FileRef = { path: string; name: string }
+type AutoAdd = { kind: 'image' | 'text'; value: string }
 
 const clampZoom = (value: number) =>
   Math.min(1.5, Math.max(0.8, Math.round(value * 10) / 10))
@@ -272,7 +273,7 @@ function Notepad() {
 
   useEffect(() => {
     void applyHotkeys()
-    applyAutoAddImage()
+    applyAutoAdd()
   }, [])
 
   // 缓存位置存在 localStorage，启动时交给 Rust；设置里改了会再调用一次
@@ -283,30 +284,51 @@ function Notepad() {
     })
   }, [])
 
-  // 截图进了剪贴板：第一张另起一段，后续的接着排在同一行
+  // 剪贴板里新复制的文字或截图：截图第一张另起一行、后续并排；文字每段各占一行
   useEffect(() => {
     if (!isTauri()) return
     let stop: (() => void) | undefined
     // 指定目标：只让被选中的那个便笺窗口接收，其他便笺不受影响
-    void listen<string>(
-      'desknote-screenshot',
+    void listen<AutoAdd>(
+      'desknote-autoadd',
       event => {
         const editor = editorRef.current
         if (!editor) return
         const doc = editor.state.doc
         const last = doc.lastChild
-        const image = editor.schema.nodes.image.create({ src: event.payload })
-        // 末尾已经是一行图片（或空段落）就接在后面，否则新起一段
-        const continueRow =
-          last?.type.name === 'paragraph' &&
-          (!last.lastChild || last.lastChild.type.name === 'image')
-        const tr = continueRow
-          ? editor.state.tr.insert(doc.content.size - 1, image)
-          : editor.state.tr.insert(
-              doc.content.size,
-              editor.schema.nodes.paragraph.create(null, [image]),
-            )
-        editor.view.dispatch(tr)
+        if (event.payload.kind === 'image') {
+          const image = editor.schema.nodes.image.create({ src: event.payload.value })
+          // 末尾已经是一行图片（或空段落）就接在后面，否则新起一段
+          const continueRow =
+            last?.type.name === 'paragraph' &&
+            (!last.lastChild || last.lastChild.type.name === 'image')
+          const tr = continueRow
+            ? editor.state.tr.insert(doc.content.size - 1, image)
+            : editor.state.tr.insert(
+                doc.content.size,
+                editor.schema.nodes.paragraph.create(null, [image]),
+              )
+          editor.view.dispatch(tr)
+        } else {
+          // 多行文字保留换行；每次复制的内容各占一行
+          const nodes = event.payload.value
+            .replace(/\r\n?/g, '\n')
+            .split('\n')
+            .flatMap((line, index) => [
+              ...(index > 0 ? [editor.schema.nodes.hardBreak.create()] : []),
+              ...(line ? [editor.schema.text(line)] : []),
+            ])
+          if (!nodes.length) return
+          const emptyLine = last?.type.name === 'paragraph' && !last.lastChild
+          editor.view.dispatch(
+            emptyLine
+              ? editor.state.tr.insert(doc.content.size - 1, nodes)
+              : editor.state.tr.insert(
+                  doc.content.size,
+                  editor.schema.nodes.paragraph.create(null, nodes),
+                ),
+          )
+        }
       },
       { target: getCurrentWebviewWindow().label },
     ).then(unlisten => {

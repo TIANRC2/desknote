@@ -3,13 +3,16 @@ use serde::{Deserialize, Serialize};
 use std::fs;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::Duration;
 use tauri::AppHandle;
 use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
-    CloseClipboard, EmptyClipboard, OpenClipboard, RegisterClipboardFormatW, SetClipboardData,
+    CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
+    RegisterClipboardFormatW, SetClipboardData,
 };
 use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
 
@@ -17,6 +20,18 @@ use crate::attachments;
 
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
+
+// 写入和自动添加读取互斥：本应用投出去的内容不能再被加回便笺
+static IO: Mutex<()> = Mutex::new(());
+static WRITTEN_SEQ: AtomicU32 = AtomicU32::new(0);
+
+pub(crate) fn io_lock() -> MutexGuard<'static, ()> {
+    IO.lock().unwrap_or_else(|error| error.into_inner())
+}
+
+pub(crate) fn written_sequence() -> u32 {
+    WRITTEN_SEQ.load(Ordering::Relaxed)
+}
 
 #[repr(C)]
 struct DropFiles {
@@ -80,6 +95,7 @@ fn write_formats(
     image_paths: &[Option<PathBuf>],
     file_paths: &[PathBuf],
 ) -> Result<(), String> {
+    let _guard = io_lock();
     // 桌面程序（QQ/Word/WPS）只认 CF_HTML 里的 file:// 图片，base64 data URI 会被丢掉
     let html_payload = build_html_payload(&localize_images(html, images, image_paths));
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
@@ -108,6 +124,10 @@ fn write_formats(
         })();
 
         let _ = CloseClipboard();
+        // 记住这次写入的序号，自动添加看到同一个序号就直接跳过
+        if result.is_ok() {
+            WRITTEN_SEQ.store(GetClipboardSequenceNumber(), Ordering::Relaxed);
+        }
         result
     }
 }

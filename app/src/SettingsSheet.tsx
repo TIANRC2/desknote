@@ -8,10 +8,12 @@ import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
 import {
   loadAutoAddImage,
+  loadAutoAddText,
   loadCacheDir,
   loadCloseBehavior,
   loadSaveDir,
   saveAutoAddImage,
+  saveAutoAddText,
   saveCacheDir,
   saveCloseBehavior,
   saveSaveDir,
@@ -55,6 +57,7 @@ export function SettingsSheet({
   } = useUpdater()
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
   const [autoAddImage, setAutoAddImage] = useState(loadAutoAddImage)
+  const [autoAddText, setAutoAddText] = useState(loadAutoAddText)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
   const [cacheDir, setCacheDir] = useState(loadCacheDir)
@@ -79,6 +82,7 @@ export function SettingsSheet({
     setError('')
     setCloseBehavior(loadCloseBehavior())
     setAutoAddImage(loadAutoAddImage())
+    setAutoAddText(loadAutoAddText())
     setSaveDir(loadSaveDir())
     setDirError('')
 
@@ -312,9 +316,9 @@ export function SettingsSheet({
           </div>
         </section>
 
-        <section className="settings-group" aria-labelledby="settings-image">
-          <h3 className="settings-group-title" id="settings-image">
-            图片
+        <section className="settings-group" aria-labelledby="settings-auto">
+          <h3 className="settings-group-title" id="settings-auto">
+            自动添加
           </h3>
           <div className="settings-rows">
             <div className="settings-row">
@@ -336,6 +340,29 @@ export function SettingsSheet({
                   const next = value === 'on'
                   setAutoAddImage(next)
                   saveAutoAddImage(next)
+                }}
+              />
+            </div>
+
+            <div className="settings-row">
+              <span className="settings-label">
+                文字自动添加
+                <span className="settings-hint">
+                  复制的文字会每段一行自动放进最新新建的便笺
+                </span>
+              </span>
+              <SegmentedControl
+                size="sm"
+                data-lg-no-drag
+                items={[
+                  { value: 'on', label: '开启' },
+                  { value: 'off', label: '关闭' },
+                ]}
+                value={autoAddText ? 'on' : 'off'}
+                onValueChange={value => {
+                  const next = value === 'on'
+                  setAutoAddText(next)
+                  saveAutoAddText(next)
                 }}
               />
             </div>

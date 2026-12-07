@@ -3,7 +3,7 @@ mod clipboard;
 mod deliver;
 mod hud;
 mod panel;
-mod screenshot;
+mod autoadd;
 mod settings;
 
 use std::path::PathBuf;
@@ -261,8 +261,8 @@ fn pause_hotkeys(paused: bool) {
 }
 
 #[tauri::command]
-fn set_auto_add_image(enabled: bool) {
-    screenshot::set_enabled(enabled);
+fn set_auto_add(image: bool, text: bool) {
+    autoadd::set_enabled(image, text);
 }
 
 #[tauri::command]
@@ -346,7 +346,7 @@ fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(),
         log::error!("新窗口显示失败: {error}");
     }
     let _ = created.set_focus();
-    screenshot::note_created(created.label());
+    autoadd::note_created(created.label());
     *LAST.lock().unwrap() = Some(created.label().to_string());
     Ok(())
 }
@@ -479,7 +479,7 @@ pub fn run() {
             clear_stash,
             set_hotkeys,
             pause_hotkeys,
-            set_auto_add_image,
+            set_auto_add,
             cache_dir,
             set_cache_dir,
             cleanup_attachments,

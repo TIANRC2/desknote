@@ -231,7 +231,7 @@ pub fn listen(app: AppHandle) {
         loop {
             panel::observe_foreground();
             panel::poll_dismiss(&app);
-            crate::screenshot::poll(&app);
+            crate::autoadd::poll(&app);
 
             let desired = if PAUSED.load(Ordering::SeqCst) {
                 None

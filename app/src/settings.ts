@@ -6,7 +6,10 @@ export type CloseBehavior = 'background' | 'quit'
 const CLOSE_KEY = 'desknote.closeBehavior'
 const SAVE_DIR_KEY = 'desknote.saveDir'
 const CACHE_DIR_KEY = 'desknote.cacheDir'
-const AUTO_IMAGE_KEY = 'desknote.autoAddImage'
+const AUTO_ADD_IMAGE_KEY = 'desknote.autoAddImage'
+const AUTO_ADD_TEXT_KEY = 'desknote.autoAddText'
+// 上一个版本用一个开关管两类；没有单独设置时沿用它的值
+const LEGACY_AUTO_ADD_KEY = 'desknote.autoAdd'
 
 export function loadCloseBehavior(): CloseBehavior {
   return localStorage.getItem(CLOSE_KEY) === 'quit' ? 'quit' : 'background'
@@ -47,21 +50,38 @@ export function persistSettings() {
   })
 }
 
-// 截图自动加进最新新建的便笺，默认开启
+// 截图和文字分开控制，默认都开启
 export function loadAutoAddImage(): boolean {
-  return localStorage.getItem(AUTO_IMAGE_KEY) !== 'off'
+  return (
+    localStorage.getItem(AUTO_ADD_IMAGE_KEY) ?? localStorage.getItem(LEGACY_AUTO_ADD_KEY)
+  ) !== 'off'
+}
+
+export function loadAutoAddText(): boolean {
+  return (
+    localStorage.getItem(AUTO_ADD_TEXT_KEY) ?? localStorage.getItem(LEGACY_AUTO_ADD_KEY)
+  ) !== 'off'
 }
 
 export function saveAutoAddImage(value: boolean) {
-  localStorage.setItem(AUTO_IMAGE_KEY, value ? 'on' : 'off')
+  localStorage.setItem(AUTO_ADD_IMAGE_KEY, value ? 'on' : 'off')
   persistSettings()
-  applyAutoAddImage()
+  applyAutoAdd()
 }
 
-export function applyAutoAddImage() {
+export function saveAutoAddText(value: boolean) {
+  localStorage.setItem(AUTO_ADD_TEXT_KEY, value ? 'on' : 'off')
+  persistSettings()
+  applyAutoAdd()
+}
+
+export function applyAutoAdd() {
   if (!isTauri()) return
-  void invoke('set_auto_add_image', { enabled: loadAutoAddImage() }).catch(error => {
-    console.error('apply auto add image failed', error)
+  void invoke('set_auto_add', {
+    image: loadAutoAddImage(),
+    text: loadAutoAddText(),
+  }).catch(error => {
+    console.error('apply auto add failed', error)
   })
 }
 

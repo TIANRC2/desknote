@@ -1,14 +1,15 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
+use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::HGLOBAL;
 use windows::Win32::System::DataExchange::{
-    GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
+    CloseClipboard, GetClipboardData, GetClipboardSequenceNumber, IsClipboardFormatAvailable,
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
@@ -16,75 +17,154 @@ use crate::clipboard;
 
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
+const CF_UNICODETEXT: u32 = 13;
 
-static ENABLED: AtomicBool = AtomicBool::new(true);
+static ENABLED_IMAGE: AtomicBool = AtomicBool::new(true);
+static ENABLED_TEXT: AtomicBool = AtomicBool::new(true);
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static LATEST_WINDOW: Mutex<Option<String>> = Mutex::new(None);
-// 一次复制可能让剪贴板序号跳好几次，同一张图短时间内只加一遍
-static LAST_IMAGE: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+// 一次复制可能让剪贴板序号跳好几次，同样的内容短时间内只加一遍
+static LAST_CONTENT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
 
-pub fn set_enabled(enabled: bool) {
-    ENABLED.store(enabled, Ordering::Relaxed);
+#[derive(Clone, Serialize)]
+struct AutoAdd {
+    kind: &'static str,
+    value: String,
 }
 
-// 记录最近新建的便笺窗口；截图自动放进这个窗口
+enum Content {
+    Image(Vec<u8>),
+    Text(String),
+}
+
+pub fn set_enabled(image: bool, text: bool) {
+    ENABLED_IMAGE.store(image, Ordering::Relaxed);
+    ENABLED_TEXT.store(text, Ordering::Relaxed);
+}
+
+// 记录最近新建的便笺窗口；自动添加的内容都放进这个窗口
 pub fn note_created(label: &str) {
     *LATEST_WINDOW.lock().unwrap() = Some(label.to_string());
 }
 
-// 主循环每 25ms 调一次：剪贴板序号变了就看看新内容是不是图片
+// 主循环每 25ms 调一次：剪贴板序号变了就看看新内容是不是图片或文字
 pub fn poll(app: &AppHandle) {
-    let sequence = unsafe { GetClipboardSequenceNumber() };
-    let previous = LAST_SEQ.swap(sequence, Ordering::Relaxed);
-    // 第一次只记住当前序号，启动前就在剪贴板里的图片不补加
-    if !READY.swap(true, Ordering::Relaxed) || sequence == previous {
-        return;
-    }
-    if !ENABLED.load(Ordering::Relaxed) {
-        return;
-    }
-    // 有的程序只放 V5 头
-    let format = if unsafe { IsClipboardFormatAvailable(CF_DIB) }.is_ok() {
-        CF_DIB
-    } else if unsafe { IsClipboardFormatAvailable(CF_DIBV5) }.is_ok() {
-        CF_DIBV5
-    } else {
-        return;
-    };
-
-    let Some(dib) = read_dib(format) else { return };
-    if duplicate(&dib) {
-        return;
-    }
-    let Some((width, height, rgb)) = decode_dib(&dib) else {
-        return;
-    };
-    let Some(png) = encode_png(width, height, &rgb) else {
+    let Some(content) = take_new_content() else {
         return;
     };
     let Some(label) = target(app) else { return };
 
-    let src = format!(
-        "data:image/png;base64,{}",
-        base64::engine::general_purpose::STANDARD.encode(png)
-    );
-    if let Err(error) = app.emit_to(label.as_str(), "desknote-screenshot", src) {
-        log::error!("截图发送失败: {error}");
+    let payload = match content {
+        Content::Image(dib) => {
+            if !ENABLED_IMAGE.load(Ordering::Relaxed) || duplicate(&dib) {
+                return;
+            }
+            let Some((width, height, rgb)) = decode_dib(&dib) else {
+                return;
+            };
+            let Some(png) = encode_png(width, height, &rgb) else {
+                return;
+            };
+            AutoAdd {
+                kind: "image",
+                value: format!(
+                    "data:image/png;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(png)
+                ),
+            }
+        }
+        Content::Text(text) => {
+            if !ENABLED_TEXT.load(Ordering::Relaxed)
+                || text.trim().is_empty()
+                || duplicate(text.as_bytes())
+            {
+                return;
+            }
+            AutoAdd {
+                kind: "text",
+                value: text,
+            }
+        }
+    };
+
+    if let Err(error) = app.emit_to(label.as_str(), "desknote-autoadd", payload) {
+        log::error!("自动添加发送失败: {error}");
     }
 }
 
-fn duplicate(dib: &[u8]) -> bool {
+// 和本应用的剪贴板写入互斥，避免把自己投出去的内容又加回便笺
+fn take_new_content() -> Option<Content> {
+    let _guard = clipboard::io_lock();
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    let previous = LAST_SEQ.swap(sequence, Ordering::Relaxed);
+    // 第一次只记住当前序号，启动前就在剪贴板里的内容不补加
+    if !READY.swap(true, Ordering::Relaxed)
+        || sequence == previous
+        || sequence == clipboard::written_sequence()
+    {
+        return None;
+    }
+    if !ENABLED_IMAGE.load(Ordering::Relaxed) && !ENABLED_TEXT.load(Ordering::Relaxed) {
+        return None;
+    }
+    read_content()
+}
+
+fn read_content() -> Option<Content> {
+    clipboard::open_clipboard().ok()?;
+    let result = (|| {
+        // 图片优先：带图片的复制不把附带文字也加一遍
+        let image = if unsafe { IsClipboardFormatAvailable(CF_DIB) }.is_ok() {
+            Some(CF_DIB)
+        } else if unsafe { IsClipboardFormatAvailable(CF_DIBV5) }.is_ok() {
+            Some(CF_DIBV5)
+        } else {
+            None
+        };
+        if let Some(format) = image {
+            return read_handle(format).map(Content::Image);
+        }
+        if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok() {
+            return read_handle(CF_UNICODETEXT).map(|bytes| Content::Text(decode_text(&bytes)));
+        }
+        None
+    })();
+    let _ = unsafe { CloseClipboard() };
+    result
+}
+
+fn read_handle(format: u32) -> Option<Vec<u8>> {
+    let handle = unsafe { GetClipboardData(format) }.ok()?;
+    let hglobal = HGLOBAL(handle.0);
+    let pointer = unsafe { GlobalLock(hglobal) };
+    if pointer.is_null() {
+        return None;
+    }
+    let bytes =
+        unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), GlobalSize(hglobal)) }.to_vec();
+    let _ = unsafe { GlobalUnlock(hglobal) };
+    Some(bytes)
+}
+
+fn decode_text(bytes: &[u8]) -> String {
+    let wide: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|&unit| unit != 0)
+        .collect();
+    String::from_utf16_lossy(&wide)
+}
+
+fn duplicate(bytes: &[u8]) -> bool {
     let mut hasher = DefaultHasher::new();
-    dib.hash(&mut hasher);
+    bytes.hash(&mut hasher);
     let hash = hasher.finish();
 
-    let mut last = LAST_IMAGE.lock().unwrap();
+    let mut last = LAST_CONTENT.lock().unwrap();
     let now = Instant::now();
     let same = last
-        .map(|(previous, at)| {
-            previous == hash && now.duration_since(at) < Duration::from_secs(1)
-        })
+        .map(|(previous, at)| previous == hash && now.duration_since(at) < Duration::from_secs(1))
         .unwrap_or(false);
     if !same {
         *last = Some((hash, now));
@@ -100,30 +180,7 @@ fn target(app: &AppHandle) -> Option<String> {
             return Some(label);
         }
     }
-    app.get_webview_window("main")
-        .map(|_| "main".to_string())
-}
-
-fn read_dib(format: u32) -> Option<Vec<u8>> {
-    clipboard::open_clipboard().ok()?;
-    let result = (|| {
-        let handle = unsafe { GetClipboardData(format) }.ok()?;
-        let hglobal = HGLOBAL(handle.0);
-        let pointer = unsafe { GlobalLock(hglobal) };
-        if pointer.is_null() {
-            return None;
-        }
-        let bytes =
-            unsafe { std::slice::from_raw_parts(pointer.cast::<u8>(), GlobalSize(hglobal)) }
-                .to_vec();
-        let _ = unsafe { GlobalUnlock(hglobal) };
-        Some(bytes)
-    })();
-    unsafe {
-        use windows::Win32::System::DataExchange::CloseClipboard;
-        let _ = CloseClipboard();
-    }
-    result
+    app.get_webview_window("main").map(|_| "main".to_string())
 }
 
 // 把 CF_DIB 转成 RGB；只支持截图常见的 24/32 位
@@ -234,7 +291,7 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel, decode_dib, encode_png};
+    use super::{channel, decode_dib, decode_text, encode_png};
 
     fn header(width: i32, height: i32, bits: u16, compression: u32) -> Vec<u8> {
         let mut out = vec![0u8; 40];
@@ -310,5 +367,15 @@ mod tests {
         assert_eq!(channel(0x03FF, 0x03FF), 255);
         assert_eq!(channel(0, 0x03FF), 0);
         assert_eq!(channel(0x00FF0000, 0x00FF0000), 255);
+    }
+
+    #[test]
+    fn utf16_text_stops_at_nul() {
+        let bytes = "文字ab\0extra"
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<u8>>();
+        assert_eq!(decode_text(&bytes), "文字ab");
+        assert_eq!(decode_text(&[]), "");
     }
 }
