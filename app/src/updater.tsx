@@ -38,8 +38,8 @@ export function UpdaterProvider({ children }: { children: ReactNode }) {
       setUpdate(found)
       setChecked(true)
       setPhase(found ? 'available' : 'idle')
-    } catch (reason) {
-      setError(String(reason))
+    } catch {
+      setError('检查更新失败，请检查网络')
       setPhase('idle')
     } finally {
       busy.current = false
