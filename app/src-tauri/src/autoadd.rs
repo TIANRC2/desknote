@@ -2,7 +2,6 @@ use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::Serialize;
@@ -24,8 +23,8 @@ static ENABLED_TEXT: AtomicBool = AtomicBool::new(true);
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static LATEST_WINDOW: Mutex<Option<String>> = Mutex::new(None);
-// 一次复制可能让剪贴板序号跳好几次，同样的内容短时间内只加一遍
-static LAST_CONTENT: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+// 同一个便笺里连续复制相同内容只加一遍；换到别的便笺则照常添加
+static LAST_CONTENT: Mutex<Option<(String, u64)>> = Mutex::new(None);
 
 #[derive(Clone, Serialize)]
 struct AutoAdd {
@@ -57,7 +56,7 @@ pub fn poll(app: &AppHandle) {
 
     let payload = match content {
         Content::Image(dib) => {
-            if !ENABLED_IMAGE.load(Ordering::Relaxed) || duplicate(&dib) {
+            if !ENABLED_IMAGE.load(Ordering::Relaxed) || duplicate(&label, &dib) {
                 return;
             }
             let Some((width, height, rgb)) = decode_dib(&dib) else {
@@ -77,7 +76,7 @@ pub fn poll(app: &AppHandle) {
         Content::Text(text) => {
             if !ENABLED_TEXT.load(Ordering::Relaxed)
                 || text.trim().is_empty()
-                || duplicate(text.as_bytes())
+                || duplicate(&label, text.as_bytes())
             {
                 return;
             }
@@ -156,18 +155,17 @@ fn decode_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide)
 }
 
-fn duplicate(bytes: &[u8]) -> bool {
+fn duplicate(label: &str, bytes: &[u8]) -> bool {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
     let hash = hasher.finish();
 
     let mut last = LAST_CONTENT.lock().unwrap();
-    let now = Instant::now();
     let same = last
-        .map(|(previous, at)| previous == hash && now.duration_since(at) < Duration::from_secs(1))
-        .unwrap_or(false);
+        .as_ref()
+        .is_some_and(|(previous, previous_hash)| previous == label && *previous_hash == hash);
     if !same {
-        *last = Some((hash, now));
+        *last = Some((label.to_string(), hash));
     }
     same
 }
