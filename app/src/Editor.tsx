@@ -1187,42 +1187,6 @@ function ImageViewer({
               )
             }
           />
-          <Button
-            size="md"
-            aria-label="复制图片"
-            title="复制图片 (Ctrl+C)"
-            onClick={copy}
-            icon={
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.4" strokeLinecap="round" strokeLinejoin="round">
-                <rect x="5.4" y="5.4" width="8" height="8" rx="1.6" />
-                <path d="M10.6 5.4V4.2a1.6 1.6 0 0 0-1.6-1.6H4.2a1.6 1.6 0 0 0-1.6 1.6v4.8a1.6 1.6 0 0 0 1.6 1.6h1.2" />
-              </svg>
-            }
-          />
-        </div>
-        <div className="zoom-cluster">
-          <Button
-            size="md"
-            aria-label="缩小"
-            title="缩小"
-            onClick={() => setScale(value => clampScale(value / 1.1))}
-            icon={
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <path d="M3.5 8h9" />
-              </svg>
-            }
-          />
-          <Button
-            size="md"
-            aria-label="放大"
-            title="放大"
-            onClick={() => setScale(value => clampScale(value * 1.1))}
-            icon={
-              <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-                <path d="M3.5 8h9M8 3.5v9" />
-              </svg>
-            }
-          />
         </div>
         <Button
           className="image-preview-close"
