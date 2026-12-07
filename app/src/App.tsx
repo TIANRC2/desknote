@@ -86,6 +86,7 @@ function Notepad() {
   const findInputRef = useRef<HTMLInputElement>(null)
   // 和编辑器内容比对来判断是否有未保存修改：编辑器就绪时也会触发一次 onChange
   const savedHtmlRef = useRef('')
+  const [dirty, setDirty] = useState(false)
   // 收纳前的窗口尺寸和最大化状态，展开时还原
   const expandedSizeRef = useRef<PhysicalSize | null>(null)
   const expandedMaxRef = useRef(false)
@@ -104,6 +105,7 @@ function Notepad() {
       editor.commands.setContent(note.content, { emitUpdate: true })
       editor.commands.focus()
       savedHtmlRef.current = editor.getHTML()
+      setDirty(false)
       setFile({ path: note.path, name: note.name })
     } catch (error) {
       console.error('open failed', error)
@@ -124,6 +126,7 @@ function Notepad() {
       )
       if (!path) return false
       savedHtmlRef.current = html
+      setDirty(false)
       setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
       return true
     } catch (error) {
@@ -464,6 +467,8 @@ function Notepad() {
   }, [findQuery, findIndex])
 
   const handleChange = useCallback(() => {
+    const editor = editorRef.current
+    setDirty(!!editor && editor.getHTML() !== savedHtmlRef.current)
     if (findOpen && findQuery) {
       window.setTimeout(() => {
         const editor = editorRef.current
@@ -677,7 +682,7 @@ function Notepad() {
               <ToolbarTitle
                 key="title"
                 title={displayName}
-                subtitle={file ? undefined : '未保存'}
+                subtitle={dirty ? '未保存' : undefined}
                 onDoubleClick={startTitleEdit}
               />
             ),
