@@ -129,6 +129,38 @@ fn save_note(
     Ok(Some(target.to_string_lossy().into_owned()))
 }
 
+// 标题不能带路径分隔符或 Windows 保留字符，否则改名会把文件挪到别处或直接失败
+fn safe_note_name(name: &str) -> Result<String, String> {
+    if name.chars().any(|c| "\\/:*?\"<>|".contains(c)) {
+        return Err("标题里不能有 \\ / : * ? \" < > |".to_string());
+    }
+    Ok(note_file_name(name))
+}
+
+// 双击标题改名：文件跟着改名，附件引用记到新路径；旧路径的引用在退出清理时移除
+#[tauri::command(async)]
+fn rename_note(app: tauri::AppHandle, path: String, name: String) -> Result<String, String> {
+    let from = PathBuf::from(&path);
+    let dir = from.parent().ok_or_else(|| "便笺路径无效".to_string())?;
+    let target = dir.join(safe_note_name(&name)?);
+    let same = target
+        .to_string_lossy()
+        .eq_ignore_ascii_case(&from.to_string_lossy());
+    if same {
+        return Ok(path);
+    }
+    if target.exists() {
+        return Err(format!("{} 已存在", target.to_string_lossy()));
+    }
+    std::fs::rename(&from, &target).map_err(|error| error.to_string())?;
+    if let Ok(content) = std::fs::read_to_string(&target) {
+        if let Err(error) = attachments::sync_note(&app, &target, &content) {
+            log::error!("附件引用更新失败: {error}");
+        }
+    }
+    Ok(target.to_string_lossy().into_owned())
+}
+
 #[tauri::command(async)]
 fn open_note(app: tauri::AppHandle) -> Result<Option<OpenedNote>, String> {
     let Some(path) = pick_path(false, "") else {
@@ -432,6 +464,7 @@ pub fn run() {
             import_attachment,
             open_attachment,
             save_note,
+            rename_note,
             open_note,
             hide_clipboard,
             list_stash,
@@ -456,13 +489,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{cascade, note_file_name};
+    use super::{cascade, note_file_name, safe_note_name};
 
     #[test]
     fn note_name_gets_html_extension() {
         assert_eq!(note_file_name(" 笔记 "), "笔记.html");
         assert_eq!(note_file_name("a.HTML"), "a.HTML");
         assert_eq!(note_file_name("  "), "无标题便笺.html");
+    }
+
+    #[test]
+    fn note_title_rejects_path_characters() {
+        assert!(safe_note_name("../笔记").is_err());
+        assert!(safe_note_name("a:b").is_err());
+        assert_eq!(safe_note_name(" 笔记 ").unwrap(), "笔记.html");
     }
 
     #[test]

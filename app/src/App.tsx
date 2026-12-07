@@ -57,6 +57,10 @@ function GearIcon() {
 
 function Notepad() {
   const [file, setFile] = useState<FileRef | null>(null)
+  // 未保存便笺的自定义标题，保存时作为默认文件名
+  const [untitledName, setUntitledName] = useState<string | null>(null)
+  const [editingTitle, setEditingTitle] = useState(false)
+  const [titleDraft, setTitleDraft] = useState('')
   const [selection, setSelection] = useState<SelectionInfo>({
     text: false,
     chars: 0,
@@ -83,6 +87,10 @@ function Notepad() {
   // 收纳前的窗口尺寸和最大化状态，展开时还原
   const expandedSizeRef = useRef<PhysicalSize | null>(null)
   const expandedMaxRef = useRef(false)
+  // Esc 取消时输入框卸载也会触发 blur，用它挡住那次提交
+  const cancelTitleRef = useRef(false)
+
+  const displayName = file?.name ?? untitledName ?? DEFAULT_NAME
 
   const openFile = useCallback(async () => {
     try {
@@ -107,7 +115,7 @@ function Notepad() {
       const path = await saveNoteFile(
         html,
         file?.path ?? null,
-        file?.name ?? DEFAULT_NAME,
+        file?.name ?? untitledName ?? DEFAULT_NAME,
         loadSaveDir() || null,
       )
       if (!path) return false
@@ -119,7 +127,35 @@ function Notepad() {
       window.alert(`保存失败：${String(error)}`)
       return false
     }
-  }, [file?.path, file?.name])
+  }, [file?.path, file?.name, untitledName])
+
+  const startTitleEdit = () => {
+    cancelTitleRef.current = false
+    setTitleDraft(displayName)
+    setEditingTitle(true)
+  }
+
+  // 双击标题改名：未保存的便笺只记住名字，已保存的直接改文件名
+  const commitTitle = async () => {
+    setEditingTitle(false)
+    if (cancelTitleRef.current) {
+      cancelTitleRef.current = false
+      return
+    }
+    const name = titleDraft.trim()
+    if (!name || name === displayName) return
+    if (!file) {
+      setUntitledName(name)
+      return
+    }
+    try {
+      const path = await invoke<string>('rename_note', { path: file.path, name })
+      setFile({ path, name: path.split(/[\\/]/).pop() ?? name })
+    } catch (error) {
+      console.error('rename failed', error)
+      window.alert(`重命名失败：${String(error)}`)
+    }
+  }
 
   const newWindow = useCallback(async () => {
     try {
@@ -505,11 +541,37 @@ function Notepad() {
                 onSelect: () => void saveFile(),
               },
             ],
-            <ToolbarTitle
-              key="title"
-              title={file?.name ?? DEFAULT_NAME}
-              subtitle={file ? undefined : '未保存'}
-            />,
+            editingTitle ? (
+              <input
+                key="title"
+                className="title-input"
+                value={titleDraft}
+                autoFocus
+                aria-label="便笺标题"
+                spellCheck={false}
+                onFocus={event => event.currentTarget.select()}
+                onChange={event => setTitleDraft(event.target.value)}
+                onKeyDown={event => {
+                  if (event.key === 'Enter') {
+                    event.preventDefault()
+                    void commitTitle()
+                  }
+                  if (event.key === 'Escape') {
+                    event.preventDefault()
+                    cancelTitleRef.current = true
+                    setEditingTitle(false)
+                  }
+                }}
+                onBlur={() => void commitTitle()}
+              />
+            ) : (
+              <ToolbarTitle
+                key="title"
+                title={displayName}
+                subtitle={file ? undefined : '未保存'}
+                onDoubleClick={startTitleEdit}
+              />
+            ),
             findOpen || findLeaving ? (
               <div className={`find-bar${findLeaving ? ' is-leaving' : ''}`} role="search">
                 <SearchField

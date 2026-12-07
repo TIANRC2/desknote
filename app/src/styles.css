@@ -88,6 +88,24 @@ input {
 
 .top-toolbar .lg-toolbar-title {
   justify-content: center;
+  cursor: text;
+}
+
+/* 双击标题后原地变成输入框，字号和标题一致 */
+.title-input {
+  box-sizing: border-box;
+  width: 12em;
+  max-width: 40vw;
+  padding: 3px 6px;
+  border: 0;
+  border-radius: 6px;
+  background: rgba(0, 0, 0, 0.06);
+  color: inherit;
+  font: inherit;
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.2;
+  outline: none;
 }
 
 .zoom-cluster {
