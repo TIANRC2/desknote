@@ -1,7 +1,8 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::time::{Duration, Instant};
 
 use base64::Engine;
 use serde::Serialize;
@@ -25,11 +26,33 @@ static READY: AtomicBool = AtomicBool::new(false);
 static LATEST_WINDOW: Mutex<Option<String>> = Mutex::new(None);
 // 同一个便笺里连续复制相同内容只加一遍；换到别的便笺则照常添加
 static LAST_CONTENT: Mutex<Option<(String, u64)>> = Mutex::new(None);
+static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+// 自动添加出去、还没被粘贴消费的条目；只留最近几条
+static RECORDS: Mutex<Vec<Record>> = Mutex::new(Vec::new());
+// 同一份剪贴板只消费一次：复制一次后连续粘贴多次，只移除一条
+static LAST_CONSUMED_SEQ: AtomicU32 = AtomicU32::new(0);
+// 刚消费过的内容短时间内不再添加：防止延迟渲染的第二次剪贴板通知把它加回来
+static JUST_CONSUMED: Mutex<Option<(u64, Instant)>> = Mutex::new(None);
+const RECORD_LIMIT: usize = 20;
 
 #[derive(Clone, Serialize)]
 struct AutoAdd {
+    id: u64,
     kind: &'static str,
     value: String,
+}
+
+#[derive(Clone, Serialize)]
+struct Consume {
+    id: u64,
+}
+
+struct Record {
+    id: u64,
+    hash: u64,
+    label: String,
+    // 添加时的剪贴板序号：序号没变就能直接确认还是这条内容
+    sequence: u32,
 }
 
 enum Content {
@@ -49,51 +72,164 @@ pub fn note_created(label: &str) {
 
 // 主循环每 25ms 调一次：剪贴板序号变了就看看新内容是不是图片或文字
 pub fn poll(app: &AppHandle) {
-    let Some(content) = take_new_content() else {
+    let Some((content, sequence)) = take_new_content() else {
         return;
     };
+    // 这次剪贴板变化是不是刚从 Win+V 历史里选出来的
+    let history = crate::deliver::take_history();
     let Some(label) = target(app) else { return };
 
-    let payload = match content {
+    let (kind, value, hash) = match content {
         Content::Image(dib) => {
-            if !ENABLED_IMAGE.load(Ordering::Relaxed) || duplicate(&label, &dib) {
+            if !ENABLED_IMAGE.load(Ordering::Relaxed) {
                 return;
             }
             let Some((width, height, rgb)) = decode_dib(&dib) else {
                 return;
             };
+            let hash = image_fingerprint(width, height, &rgb);
+            if just_consumed(hash) {
+                return;
+            }
+            if let Some(record) = take_matching(hash) {
+                // 只有最近打开过 Win+V 才当作历史粘贴消费；
+                // 截图/再次复制命中旧记录时先保留，等真正的 Ctrl+V 再删
+                if history {
+                    consume_record(app, record, sequence);
+                } else {
+                    put_back(record, sequence);
+                }
+                return;
+            }
+            if duplicate(&label, hash) {
+                return;
+            }
             let Some(png) = encode_png(width, height, &rgb) else {
                 return;
             };
-            AutoAdd {
-                kind: "image",
-                value: format!(
+            (
+                "image",
+                format!(
                     "data:image/png;base64,{}",
                     base64::engine::general_purpose::STANDARD.encode(png)
                 ),
-            }
+                hash,
+            )
         }
         Content::Text(text) => {
+            // 在便笺窗口里复制的文字不自动添加；截图（图片）不受影响
             if !ENABLED_TEXT.load(Ordering::Relaxed)
                 || text.trim().is_empty()
-                || duplicate(&label, text.as_bytes())
+                || crate::deliver::foreground_pid() == std::process::id()
             {
                 return;
             }
-            AutoAdd {
-                kind: "text",
-                value: text,
+            let hash = text_fingerprint(&text);
+            if just_consumed(hash) {
+                return;
             }
+            if let Some(record) = take_matching(hash) {
+                // 只有最近打开过 Win+V 才当作历史粘贴消费；
+                // 截图/再次复制命中旧记录时先保留，等真正的 Ctrl+V 再删
+                if history {
+                    consume_record(app, record, sequence);
+                } else {
+                    put_back(record, sequence);
+                }
+                return;
+            }
+            if duplicate(&label, hash) {
+                return;
+            }
+            ("text", text, hash)
         }
     };
 
-    if let Err(error) = app.emit_to(label.as_str(), "desknote-autoadd", payload) {
+    let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+    if let Err(error) = app.emit_to(
+        label.as_str(),
+        "desknote-autoadd",
+        AutoAdd { id, kind, value },
+    ) {
         log::error!("自动添加发送失败: {error}");
+        return;
+    }
+    remember(id, hash, sequence, label);
+}
+
+// 在别的应用里按 Ctrl+V 后，把便笺里对应的自动添加条目删掉
+pub fn consume_on_paste(app: &AppHandle) {
+    if RECORDS.lock().unwrap().is_empty() {
+        return;
+    }
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    if sequence != 0 && sequence == LAST_CONSUMED_SEQ.load(Ordering::Relaxed) {
+        return;
+    }
+    // 快速路径：剪贴板序号还是添加时那个，直接找最近的条目，不必读大图
+    let quick = {
+        let records = RECORDS.lock().unwrap();
+        records
+            .iter()
+            .rposition(|record| record.sequence == sequence)
+    };
+    let index = match quick {
+        Some(index) => Some(index),
+        None => {
+            let Some(content) = clipboard_content() else {
+                return;
+            };
+            let hash = match &content {
+                Content::Image(dib) => decode_dib(dib)
+                    .map(|(width, height, rgb)| image_fingerprint(width, height, &rgb))
+                    .unwrap_or_else(|| fingerprint(dib)),
+                Content::Text(text) => text_fingerprint(text),
+            };
+            let records = RECORDS.lock().unwrap();
+            records.iter().rposition(|record| record.hash == hash)
+        }
+    };
+    let Some(index) = index else { return };
+
+    let record = {
+        let mut records = RECORDS.lock().unwrap();
+        if index >= records.len() {
+            return;
+        }
+        records.remove(index)
+    };
+    consume_record(app, record, sequence);
+}
+
+fn consume_record(app: &AppHandle, record: Record, sequence: u32) {
+    log::info!("自动添加条目已消费: id={}", record.id);
+    *JUST_CONSUMED.lock().unwrap() = Some((record.hash, Instant::now()));
+    if sequence != 0 {
+        LAST_CONSUMED_SEQ.store(sequence, Ordering::Relaxed);
+    }
+
+    // 同一条内容之前被去重拦住，移走后要允许再次添加
+    {
+        let mut last = LAST_CONTENT.lock().unwrap();
+        if last
+            .as_ref()
+            .is_some_and(|(label, previous)| *previous == record.hash && *label == record.label)
+        {
+            *last = None;
+        }
+    }
+
+    if app.get_webview_window(&record.label).is_some() {
+        let _ = app.emit_to(
+            record.label.as_str(),
+            "desknote-consume",
+            Consume { id: record.id },
+        );
     }
 }
 
 // 和本应用的剪贴板写入互斥，避免把自己投出去的内容又加回便笺
-fn take_new_content() -> Option<Content> {
+fn take_new_content() -> Option<(Content, u32)> {
     let _guard = clipboard::io_lock();
     let sequence = unsafe { GetClipboardSequenceNumber() };
     let previous = LAST_SEQ.swap(sequence, Ordering::Relaxed);
@@ -107,6 +243,15 @@ fn take_new_content() -> Option<Content> {
     if !ENABLED_IMAGE.load(Ordering::Relaxed) && !ENABLED_TEXT.load(Ordering::Relaxed) {
         return None;
     }
+    let content = read_content()?;
+    // 读取可能触发延迟渲染并让序号变化，吞掉这次变化，免得同一内容被再加一遍
+    let current = unsafe { GetClipboardSequenceNumber() };
+    LAST_SEQ.store(current, Ordering::Relaxed);
+    Some((content, current))
+}
+
+fn clipboard_content() -> Option<Content> {
+    let _guard = clipboard::io_lock();
     read_content()
 }
 
@@ -155,11 +300,53 @@ fn decode_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide)
 }
 
-fn duplicate(label: &str, bytes: &[u8]) -> bool {
+fn just_consumed(hash: u64) -> bool {
+    let guard = JUST_CONSUMED.lock().unwrap();
+    guard
+        .as_ref()
+        .is_some_and(|(previous, at)| *previous == hash && at.elapsed() < Duration::from_secs(3))
+}
+
+fn fingerprint(bytes: &[u8]) -> u64 {
     let mut hasher = DefaultHasher::new();
     bytes.hash(&mut hasher);
-    let hash = hasher.finish();
+    hasher.finish()
+}
 
+// 图片按解码后的像素算，剪贴板历史重新投递时 DIB 头可能不同
+fn image_fingerprint(width: u32, height: u32, rgb: &[u8]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    width.hash(&mut hasher);
+    height.hash(&mut hasher);
+    rgb.hash(&mut hasher);
+    hasher.finish()
+}
+
+// 只把换行符统一，历史里的文本可能被换成 CRLF
+fn text_fingerprint(text: &str) -> u64 {
+    fingerprint(text.replace("\r\n", "\n").replace('\r', "\n").as_bytes())
+}
+
+// Win+V 选中历史项会直接粘贴，没有 Ctrl+V 可等；
+// 剪贴板变成某条已自动添加过的内容时，直接当作这条被使用了
+fn take_matching(hash: u64) -> Option<Record> {
+    let mut records = RECORDS.lock().unwrap();
+    let index = records.iter().rposition(|record| record.hash == hash)?;
+    Some(records.remove(index))
+}
+
+// 不是历史粘贴（新截图、再次复制）：记录原样放回，不删除也不重复添加
+fn put_back(mut record: Record, sequence: u32) {
+    log::info!("保留自动添加条目: id={}", record.id);
+    record.sequence = sequence;
+    let mut records = RECORDS.lock().unwrap();
+    records.push(record);
+    if records.len() > RECORD_LIMIT {
+        records.remove(0);
+    }
+}
+
+fn duplicate(label: &str, hash: u64) -> bool {
     let mut last = LAST_CONTENT.lock().unwrap();
     let same = last
         .as_ref()
@@ -168,6 +355,19 @@ fn duplicate(label: &str, bytes: &[u8]) -> bool {
         *last = Some((label.to_string(), hash));
     }
     same
+}
+
+fn remember(id: u64, hash: u64, sequence: u32, label: String) {
+    let mut records = RECORDS.lock().unwrap();
+    records.push(Record {
+        id,
+        hash,
+        label,
+        sequence,
+    });
+    if records.len() > RECORD_LIMIT {
+        records.remove(0);
+    }
 }
 
 // 最新新建的窗口关了就用主窗口
@@ -289,7 +489,9 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
 
 #[cfg(test)]
 mod tests {
-    use super::{channel, decode_dib, decode_text, encode_png};
+    use super::{
+        channel, decode_dib, decode_text, encode_png, image_fingerprint, text_fingerprint,
+    };
 
     fn header(width: i32, height: i32, bits: u16, compression: u32) -> Vec<u8> {
         let mut out = vec![0u8; 40];
@@ -365,6 +567,30 @@ mod tests {
         assert_eq!(channel(0x03FF, 0x03FF), 255);
         assert_eq!(channel(0, 0x03FF), 0);
         assert_eq!(channel(0x00FF0000, 0x00FF0000), 255);
+    }
+
+    #[test]
+    fn image_fingerprint_ignores_encoding() {
+        // 同一个红点：24 位自下而上 和 32 位自上而下
+        let mut a = header(1, 1, 24, 0);
+        a.extend_from_slice(&[0, 0, 255, 0]);
+        let mut b = header(1, -1, 32, 0);
+        b.extend_from_slice(&[0, 0, 255, 0]);
+
+        let (wa, ha, pa) = decode_dib(&a).unwrap();
+        let (wb, hb, pb) = decode_dib(&b).unwrap();
+        assert_eq!(
+            image_fingerprint(wa, ha, &pa),
+            image_fingerprint(wb, hb, &pb)
+        );
+    }
+
+    #[test]
+    fn text_fingerprint_normalizes_line_endings() {
+        assert_eq!(
+            text_fingerprint("a\r\nb\rc"),
+            text_fingerprint("a\nb\nc")
+        );
     }
 
     #[test]

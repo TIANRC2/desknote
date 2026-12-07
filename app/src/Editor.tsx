@@ -10,6 +10,7 @@ import { DrawSurface, PEN_BY_ID, PENS, Toolbar, toPng, useDrawing } from 'drawes
 import type { Stroke, ToolId, ToolState } from 'drawesome'
 import 'drawesome/styles.css'
 import {
+  AutoAdded,
   FileAttachment,
   SelectableImage,
   SelectedImages,
@@ -51,6 +52,7 @@ const extensions = [
   SelectableImage,
   FileAttachment,
   SelectedImages,
+  AutoAdded,
   SearchHighlight,
 ]
 

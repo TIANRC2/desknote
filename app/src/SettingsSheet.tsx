@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, SegmentedControl, Sheet } from 'glisse'
+import { Button, Sheet, Switch } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './clipboard'
@@ -22,11 +22,11 @@ import type { CloseBehavior } from './settings'
 
 type Field = keyof Hotkeys
 
-const FIELDS: { key: Field; label: string; hint: string }[] = [
-  { key: 'copy', label: '复制到剪贴板', hint: '在便笺里按下' },
-  { key: 'paste', label: '粘贴到光标处', hint: '在其他窗口按下' },
-  { key: 'open', label: '打开剪贴栏', hint: '在任何窗口按下' },
-  { key: 'show', label: '打开便笺窗口', hint: '在任何窗口按下' },
+const FIELDS: { key: Field; label: string }[] = [
+  { key: 'copy', label: '复制到剪贴板' },
+  { key: 'paste', label: '粘贴到光标处' },
+  { key: 'open', label: '打开剪贴栏' },
+  { key: 'show', label: '打开便笺窗口' },
 ]
 
 const normalizePath = (value: string) => value.replace(/\//g, '\\').toLowerCase()
@@ -259,10 +259,7 @@ export function SettingsSheet({
           <div className="settings-rows">
             {FIELDS.map(field => (
               <div className="settings-row" key={field.key}>
-                <span className="settings-label">
-                  {field.label}
-                  <span className="settings-hint">{field.hint}</span>
-                </span>
+                <span className="settings-label">{field.label}</span>
                 <Button
                   variant="glass"
                   size="md"
@@ -294,22 +291,15 @@ export function SettingsSheet({
           </h3>
           <div className="settings-rows">
             <div className="settings-row">
-              <span className="settings-label">
-                关闭窗口时
-                <span className="settings-hint">后台运行时，剪贴板快捷键和托盘仍然可用</span>
-              </span>
-              <SegmentedControl
-                size="sm"
+              <span className="settings-label">后台运行</span>
+              <Switch
                 data-lg-no-drag
-                items={[
-                  { value: 'background', label: '后台运行' },
-                  { value: 'quit', label: '直接退出' },
-                ]}
-                value={closeBehavior}
-                onValueChange={value => {
-                  const next = value as CloseBehavior
-                  setCloseBehavior(next)
-                  saveCloseBehavior(next)
+                aria-label="后台运行"
+                checked={closeBehavior === 'background'}
+                onCheckedChange={next => {
+                  const value: CloseBehavior = next ? 'background' : 'quit'
+                  setCloseBehavior(value)
+                  saveCloseBehavior(value)
                 }}
               />
             </div>
@@ -322,22 +312,12 @@ export function SettingsSheet({
           </h3>
           <div className="settings-rows">
             <div className="settings-row">
-              <span className="settings-label">
-                截图自动添加
-                <span className="settings-hint">
-                  复制或截图得到的图片会自动放进最新新建的便笺
-                </span>
-              </span>
-              <SegmentedControl
-                size="sm"
+              <span className="settings-label">截图自动添加</span>
+              <Switch
                 data-lg-no-drag
-                items={[
-                  { value: 'on', label: '开启' },
-                  { value: 'off', label: '关闭' },
-                ]}
-                value={autoAddImage ? 'on' : 'off'}
-                onValueChange={value => {
-                  const next = value === 'on'
+                aria-label="截图自动添加"
+                checked={autoAddImage}
+                onCheckedChange={next => {
                   setAutoAddImage(next)
                   saveAutoAddImage(next)
                 }}
@@ -345,28 +325,21 @@ export function SettingsSheet({
             </div>
 
             <div className="settings-row">
-              <span className="settings-label">
-                文字自动添加
-                <span className="settings-hint">
-                  复制的文字会每段一行自动放进最新新建的便笺
-                </span>
-              </span>
-              <SegmentedControl
-                size="sm"
+              <span className="settings-label">文字自动添加</span>
+              <Switch
                 data-lg-no-drag
-                items={[
-                  { value: 'on', label: '开启' },
-                  { value: 'off', label: '关闭' },
-                ]}
-                value={autoAddText ? 'on' : 'off'}
-                onValueChange={value => {
-                  const next = value === 'on'
+                aria-label="文字自动添加"
+                checked={autoAddText}
+                onCheckedChange={next => {
                   setAutoAddText(next)
                   saveAutoAddText(next)
                 }}
               />
             </div>
           </div>
+          <p className="settings-note">
+            在别的应用里按 Ctrl+V 粘贴，或从剪贴板历史里选中这条内容后，对应条目会自动从便笺移除。
+          </p>
         </section>
 
         <section className="settings-group" aria-labelledby="settings-file">
@@ -377,9 +350,7 @@ export function SettingsSheet({
             <div className="settings-row">
               <span className="settings-label">
                 保存位置
-                <span className="settings-hint">
-                  {saveDir ? '新便笺直接保存到这个文件夹' : '每次保存时询问'}
-                </span>
+                {saveDir ? null : <span className="settings-hint">每次保存时询问</span>}
               </span>
               <div className="settings-actions">
                 {saveDir ? (
@@ -396,9 +367,7 @@ export function SettingsSheet({
             <div className="settings-row">
               <span className="settings-label">
                 附件缓存位置
-                <span className="settings-hint">
-                  {cacheDir ? '缓存在自定义文件夹' : '默认在应用数据目录'}
-                </span>
+                {cacheDir ? <span className="settings-hint">缓存在自定义文件夹</span> : null}
               </span>
               <div className="settings-actions">
                 {cacheDir ? (
@@ -425,12 +394,7 @@ export function SettingsSheet({
             </div>
 
             <div className="settings-row">
-              <span className="settings-label">
-                清理附件缓存
-                <span className="settings-hint">
-                  删除没有被任何便笺引用的附件；刚导入的会保留几分钟
-                </span>
-              </span>
+              <span className="settings-label">清理附件缓存</span>
               <Button
                 variant="glass"
                 size="md"

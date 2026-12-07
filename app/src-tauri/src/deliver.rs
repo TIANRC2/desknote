@@ -5,15 +5,18 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
-use windows::Win32::Foundation::HWND;
+use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
     INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_MENU, VK_SHIFT, VK_V,
+    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
+    VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetForegroundWindow, GetWindowThreadProcessId, IsWindow, PeekMessageW, SetForegroundWindow,
-    MSG, PM_REMOVE, WM_HOTKEY,
+    CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
+    IsWindow, KBDLLHOOKSTRUCT, LLKHF_INJECTED, MSG, PM_REMOVE, PeekMessageW, SetForegroundWindow,
+    SetWindowsHookExW, TranslateMessage, WH_KEYBOARD_LL, WM_HOTKEY, WM_KEYDOWN, WM_KEYUP,
+    WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
 use crate::clipboard::{write_clipboard, ClipFile};
@@ -33,6 +36,11 @@ const LIMIT: usize = 5;
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 static PAUSED: AtomicBool = AtomicBool::new(false);
+// 全局钩子只置标志，真正的剪贴板核对留给主循环，回调里不能做重活
+static PASTE_PENDING: AtomicBool = AtomicBool::new(false);
+static V_DOWN: AtomicBool = AtomicBool::new(false);
+// 最近一次按 Win+V 的时间；历史面板里的粘贴没有 Ctrl+V，靠它区分
+static HISTORY_AT: AtomicU64 = AtomicU64::new(0);
 static DESIRED: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
 
 #[derive(Clone, Default, PartialEq, Serialize)]
@@ -225,6 +233,8 @@ pub fn listen(app: AppHandle) {
         DEFAULT_SHOW.to_string(),
     ));
 
+    install_paste_hook();
+
     std::thread::spawn(move || {
         let mut registered: Option<(String, String, String, String)> = None;
 
@@ -232,6 +242,10 @@ pub fn listen(app: AppHandle) {
             panel::observe_foreground();
             panel::poll_dismiss(&app);
             crate::autoadd::poll(&app);
+            if PASTE_PENDING.swap(false, Ordering::SeqCst) && foreground_pid() != std::process::id()
+            {
+                crate::autoadd::consume_on_paste(&app);
+            }
 
             let desired = if PAUSED.load(Ordering::SeqCst) {
                 None
@@ -299,6 +313,63 @@ pub fn listen(app: AppHandle) {
             sleep(Duration::from_millis(25));
         }
     });
+}
+
+// 全局低级键盘钩子单独开一个线程，避免 25ms 的轮询循环拖慢系统按键
+fn install_paste_hook() {
+    std::thread::spawn(|| {
+        let hook = unsafe { SetWindowsHookExW(WH_KEYBOARD_LL, Some(paste_hook), None, 0) };
+        if let Err(error) = &hook {
+            log::error!("粘贴检测启动失败: {error}");
+            return;
+        }
+        let mut msg = MSG::default();
+        loop {
+            let result = unsafe { GetMessageW(&mut msg, None, 0, 0) };
+            if result.0 <= 0 {
+                break;
+            }
+            let _ = unsafe { TranslateMessage(&msg) };
+            let _ = unsafe { DispatchMessageW(&msg) };
+        }
+    });
+}
+
+unsafe extern "system" fn paste_hook(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+    if code >= 0 {
+        let message = wparam.0 as u32;
+        let info = unsafe { &*(lparam.0 as *const KBDLLHOOKSTRUCT) };
+        let down = message == WM_KEYDOWN || message == WM_SYSKEYDOWN;
+        let up = message == WM_KEYUP || message == WM_SYSKEYUP;
+        let vk = info.vkCode;
+
+        if vk == VK_V.0 as u32 {
+            if down {
+                let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
+                let first = !V_DOWN.swap(true, Ordering::SeqCst);
+                let ctrl = key_down(VK_CONTROL);
+                let alt = key_down(VK_MENU);
+                let win = key_down(VK_LWIN) || key_down(VK_RWIN);
+                if !injected {
+                    // Win+V 打开剪贴板历史：之后的历史粘贴没有 Ctrl+V
+                    if win && !ctrl && !alt {
+                        HISTORY_AT.store(now_ms(), Ordering::Relaxed);
+                    }
+                    // 长按只算一次；本应用 SendInput 出来的 Ctrl+V 不算
+                    if first && ctrl && !key_down(VK_SHIFT) && !alt && !win {
+                        PASTE_PENDING.store(true, Ordering::SeqCst);
+                    }
+                }
+            } else if up {
+                V_DOWN.store(false, Ordering::SeqCst);
+            }
+        }
+    }
+    unsafe { CallNextHookEx(None, code, wparam, lparam) }
+}
+
+fn key_down(key: VIRTUAL_KEY) -> bool {
+    unsafe { GetAsyncKeyState(key.0 as i32) < 0 }
 }
 
 fn register_hotkey(value: &str, id: i32) -> bool {
@@ -418,6 +489,13 @@ fn modifiers_released() -> bool {
     [VK_CONTROL, VK_MENU, VK_SHIFT]
         .iter()
         .all(|key| unsafe { GetAsyncKeyState(key.0 as i32) } >= 0)
+}
+
+// 取走“刚打开过 Win+V”的标记：只对紧接着的一次剪贴板变化生效
+pub(crate) fn take_history() -> bool {
+    let now = now_ms();
+    let at = HISTORY_AT.swap(0, Ordering::Relaxed);
+    at != 0 && now.saturating_sub(at) < 30_000
 }
 
 pub(crate) fn foreground_pid() -> u32 {

@@ -9,6 +9,7 @@ import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
 import { attachmentRefs } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
+import { autoAddedKey, autoAddedRange } from './extensions'
 import { copySelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
@@ -20,7 +21,7 @@ import { applyHotkeys } from './hotkeys'
 import { applyAutoAdd, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
 
 type FileRef = { path: string; name: string }
-type AutoAdd = { kind: 'image' | 'text'; value: string }
+type AutoAdd = { id: number; kind: 'image' | 'text'; value: string }
 
 const clampZoom = (value: number) =>
   Math.min(1.5, Math.max(0.8, Math.round(value * 10) / 10))
@@ -302,13 +303,16 @@ function Notepad() {
           const continueRow =
             last?.type.name === 'paragraph' &&
             (!last.lastChild || last.lastChild.type.name === 'image')
-          const tr = continueRow
-            ? editor.state.tr.insert(doc.content.size - 1, image)
-            : editor.state.tr.insert(
-                doc.content.size,
-                editor.schema.nodes.paragraph.create(null, [image]),
-              )
-          editor.view.dispatch(tr)
+          const at = continueRow ? doc.content.size - 1 : doc.content.size
+          const node = continueRow
+            ? image
+            : editor.schema.nodes.paragraph.create(null, [image])
+          const from = continueRow ? at : at + 1
+          editor.view.dispatch(
+            editor.state.tr.insert(at, node).setMeta(autoAddedKey, {
+              add: { id: event.payload.id, from, to: from + image.nodeSize },
+            }),
+          )
         } else {
           // 多行文字保留换行；每次复制的内容各占一行
           const nodes = event.payload.value
@@ -320,15 +324,61 @@ function Notepad() {
             ])
           if (!nodes.length) return
           const emptyLine = last?.type.name === 'paragraph' && !last.lastChild
+          const at = emptyLine ? doc.content.size - 1 : doc.content.size
+          const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
+          const node = emptyLine
+            ? nodes
+            : editor.schema.nodes.paragraph.create(null, nodes)
+          const from = emptyLine ? at : at + 1
           editor.view.dispatch(
-            emptyLine
-              ? editor.state.tr.insert(doc.content.size - 1, nodes)
-              : editor.state.tr.insert(
-                  doc.content.size,
-                  editor.schema.nodes.paragraph.create(null, nodes),
-                ),
+            editor.state.tr.insert(at, node).setMeta(autoAddedKey, {
+              add: { id: event.payload.id, from, to: from + size },
+            }),
           )
         }
+      },
+      { target: getCurrentWebviewWindow().label },
+    ).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [])
+
+  // 在别的应用里粘贴后，把便笺里对应的自动添加条目移除
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen<{ id: number }>(
+      'desknote-consume',
+      event => {
+        const editor = editorRef.current
+        if (!editor) return
+        const range = autoAddedRange(editor.state, event.payload.id)
+        if (!range) return
+
+        let from = range.from
+        let to = range.to
+        const $from = editor.state.doc.resolve(range.from)
+        const depth = $from.depth
+        if (depth > 0) {
+          const block = $from.node(depth)
+          // 整段都是这条自动添加的内容时，连空出来的段落一起删掉
+          if (
+            block.type.name === 'paragraph' &&
+            range.from <= $from.start(depth) &&
+            range.to >= $from.end(depth) &&
+            editor.state.doc.childCount > 1
+          ) {
+            from = $from.before(depth)
+            to = $from.after(depth)
+          }
+        }
+
+        editor.view.dispatch(
+          editor.state.tr.delete(from, to).setMeta(autoAddedKey, {
+            remove: event.payload.id,
+          }),
+        )
       },
       { target: getCurrentWebviewWindow().label },
     ).then(unlisten => {

@@ -206,3 +206,46 @@ export const SelectedImages = Extension.create({
     ]
   },
 })
+
+export type AutoAddedItem = { id: number; from: number; to: number }
+type AutoAddedAction = { add?: AutoAddedItem; remove?: number }
+
+export const autoAddedKey = new PluginKey<AutoAddedItem[]>('autoAdded')
+
+export function autoAddedRange(state: EditorState, id: number) {
+  return autoAddedKey.getState(state)?.find(item => item.id === id) ?? null
+}
+
+// 自动添加的条目会随编辑移动位置；这里记录范围，粘贴后按 id 找回来删掉
+export const AutoAdded = Extension.create({
+  name: 'autoAdded',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<AutoAddedItem[]>({
+        key: autoAddedKey,
+
+        state: {
+          init: () => [],
+          apply(tr, items) {
+            const action = tr.getMeta(autoAddedKey) as AutoAddedAction | undefined
+            let next = items
+              .map(item => {
+                const from = tr.mapping.mapResult(item.from, 1)
+                const to = tr.mapping.mapResult(item.to, -1)
+                return from.deleted || to.deleted
+                  ? null
+                  : { ...item, from: from.pos, to: to.pos }
+              })
+              .filter((item): item is AutoAddedItem => item !== null)
+            if (action?.add) next = [...next, action.add].slice(-50)
+            if (action?.remove !== undefined) {
+              next = next.filter(item => item.id !== action.remove)
+            }
+            return next
+          },
+        },
+      }),
+    ]
+  },
+})
