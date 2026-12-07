@@ -292,7 +292,7 @@ fn register_format(name: &str) -> Result<u32, String> {
     }
 }
 
-fn open_clipboard() -> Result<(), String> {
+pub(crate) fn open_clipboard() -> Result<(), String> {
     for _ in 0..10 {
         if unsafe { OpenClipboard(None) }.is_ok() {
             return Ok(());

@@ -17,7 +17,7 @@ import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 import { SettingsSheet } from './SettingsSheet'
 import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
-import { loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
+import { applyAutoAddImage, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
 
 type FileRef = { path: string; name: string }
 
@@ -272,6 +272,7 @@ function Notepad() {
 
   useEffect(() => {
     void applyHotkeys()
+    applyAutoAddImage()
   }, [])
 
   // 缓存位置存在 localStorage，启动时交给 Rust；设置里改了会再调用一次
@@ -280,6 +281,38 @@ function Notepad() {
     void invoke('set_cache_dir', { dir: loadCacheDir() || null }).catch(error => {
       console.error('set cache dir failed', error)
     })
+  }, [])
+
+  // 截图进了剪贴板：第一张另起一段，后续的接着排在同一行
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    // 指定目标：只让被选中的那个便笺窗口接收，其他便笺不受影响
+    void listen<string>(
+      'desknote-screenshot',
+      event => {
+        const editor = editorRef.current
+        if (!editor) return
+        const doc = editor.state.doc
+        const last = doc.lastChild
+        const image = editor.schema.nodes.image.create({ src: event.payload })
+        // 末尾已经是一行图片（或空段落）就接在后面，否则新起一段
+        const continueRow =
+          last?.type.name === 'paragraph' &&
+          (!last.lastChild || last.lastChild.type.name === 'image')
+        const tr = continueRow
+          ? editor.state.tr.insert(doc.content.size - 1, image)
+          : editor.state.tr.insert(
+              doc.content.size,
+              editor.schema.nodes.paragraph.create(null, [image]),
+            )
+        editor.view.dispatch(tr)
+      },
+      { target: getCurrentWebviewWindow().label },
+    ).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
   }, [])
 
   // 从剪贴板面板点回便笺：直接插到当前光标处

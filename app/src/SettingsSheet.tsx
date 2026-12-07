@@ -7,9 +7,11 @@ import { useUpdater } from './updater'
 import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
 import {
+  loadAutoAddImage,
   loadCacheDir,
   loadCloseBehavior,
   loadSaveDir,
+  saveAutoAddImage,
   saveCacheDir,
   saveCloseBehavior,
   saveSaveDir,
@@ -52,6 +54,7 @@ export function SettingsSheet({
     download: downloadUpdate,
   } = useUpdater()
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
+  const [autoAddImage, setAutoAddImage] = useState(loadAutoAddImage)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
   const [cacheDir, setCacheDir] = useState(loadCacheDir)
@@ -75,6 +78,7 @@ export function SettingsSheet({
     setHotkeys(loadHotkeys())
     setError('')
     setCloseBehavior(loadCloseBehavior())
+    setAutoAddImage(loadAutoAddImage())
     setSaveDir(loadSaveDir())
     setDirError('')
 
@@ -302,6 +306,36 @@ export function SettingsSheet({
                   const next = value as CloseBehavior
                   setCloseBehavior(next)
                   saveCloseBehavior(next)
+                }}
+              />
+            </div>
+          </div>
+        </section>
+
+        <section className="settings-group" aria-labelledby="settings-image">
+          <h3 className="settings-group-title" id="settings-image">
+            图片
+          </h3>
+          <div className="settings-rows">
+            <div className="settings-row">
+              <span className="settings-label">
+                截图自动添加
+                <span className="settings-hint">
+                  复制或截图得到的图片会自动放进最新新建的便笺
+                </span>
+              </span>
+              <SegmentedControl
+                size="sm"
+                data-lg-no-drag
+                items={[
+                  { value: 'on', label: '开启' },
+                  { value: 'off', label: '关闭' },
+                ]}
+                value={autoAddImage ? 'on' : 'off'}
+                onValueChange={value => {
+                  const next = value === 'on'
+                  setAutoAddImage(next)
+                  saveAutoAddImage(next)
                 }}
               />
             </div>

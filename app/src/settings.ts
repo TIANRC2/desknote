@@ -6,6 +6,7 @@ export type CloseBehavior = 'background' | 'quit'
 const CLOSE_KEY = 'desknote.closeBehavior'
 const SAVE_DIR_KEY = 'desknote.saveDir'
 const CACHE_DIR_KEY = 'desknote.cacheDir'
+const AUTO_IMAGE_KEY = 'desknote.autoAddImage'
 
 export function loadCloseBehavior(): CloseBehavior {
   return localStorage.getItem(CLOSE_KEY) === 'quit' ? 'quit' : 'background'
@@ -43,6 +44,24 @@ export function persistSettings() {
   if (!isTauri()) return
   void invoke('save_settings', { settings: snapshot() }).catch(error => {
     console.error('save settings failed', error)
+  })
+}
+
+// 截图自动加进最新新建的便笺，默认开启
+export function loadAutoAddImage(): boolean {
+  return localStorage.getItem(AUTO_IMAGE_KEY) !== 'off'
+}
+
+export function saveAutoAddImage(value: boolean) {
+  localStorage.setItem(AUTO_IMAGE_KEY, value ? 'on' : 'off')
+  persistSettings()
+  applyAutoAddImage()
+}
+
+export function applyAutoAddImage() {
+  if (!isTauri()) return
+  void invoke('set_auto_add_image', { enabled: loadAutoAddImage() }).catch(error => {
+    console.error('apply auto add image failed', error)
   })
 }
 
