@@ -8,6 +8,10 @@ export function openNoteFile() {
   return invoke<NoteFile | null>('open_note')
 }
 
+export function deleteNoteFile(path: string) {
+  return invoke<void>('delete_note', { path })
+}
+
 export function saveNoteFile(
   content: string,
   path: string | null,

@@ -162,6 +162,17 @@ fn rename_note(app: tauri::AppHandle, path: String, name: String) -> Result<Stri
     Ok(target.to_string_lossy().into_owned())
 }
 
+// 删除便笺：只删便笺文件本身，附件缓存留给退出时的清理
+#[tauri::command(async)]
+fn delete_note(path: String) -> Result<(), String> {
+    match std::fs::remove_file(&path) {
+        Ok(()) => Ok(()),
+        // 文件本来就不在了也当作删除成功
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(error.to_string()),
+    }
+}
+
 #[tauri::command(async)]
 fn open_note(app: tauri::AppHandle) -> Result<Option<OpenedNote>, String> {
     let Some(path) = pick_path(false, "") else {
@@ -472,6 +483,7 @@ pub fn run() {
             open_attachment,
             save_note,
             rename_note,
+            delete_note,
             open_note,
             hide_clipboard,
             list_stash,

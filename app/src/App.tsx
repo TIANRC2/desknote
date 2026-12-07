@@ -14,7 +14,7 @@ import { copySelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
-import { DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
+import { deleteNoteFile, DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 import { SettingsSheet } from './SettingsSheet'
 import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
@@ -24,7 +24,7 @@ type FileRef = { path: string; name: string }
 type AutoAdd = { id: number; kind: 'image' | 'text'; value: string }
 
 const clampZoom = (value: number) =>
-  Math.min(1.5, Math.max(0.8, Math.round(value * 10) / 10))
+  Math.min(3, Math.max(0.4, Math.round(value * 10) / 10))
 
 export default function App() {
   return <Notepad />
@@ -79,6 +79,7 @@ function Notepad() {
   const [findIndex, setFindIndex] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
   const [closePrompt, setClosePrompt] = useState(false)
+  const [deletePrompt, setDeletePrompt] = useState(false)
   const [pendingInstall, setPendingInstall] = useState<(() => Promise<void>) | null>(null)
   const [menuFile, setMenuFile] = useState<{ file: string; name: string } | null>(null)
 
@@ -135,6 +136,28 @@ function Notepad() {
       return false
     }
   }, [file?.path, file?.name, untitledName])
+
+  // 删除当前便笺：已保存的连本地文件一起删掉，编辑器原地清空成新便笺
+  const deleteNote = useCallback(async () => {
+    const editor = editorRef.current
+    if (!editor) return
+    if (file) {
+      try {
+        await deleteNoteFile(file.path)
+      } catch (error) {
+        console.error('delete failed', error)
+        window.alert(`删除失败：${String(error)}`)
+        return
+      }
+    }
+    editor.commands.clearContent(true)
+    savedHtmlRef.current = editor.getHTML()
+    setFile(null)
+    setUntitledName(null)
+    setEditingTitle(false)
+    setDirty(false)
+    editor.commands.focus()
+  }, [file])
 
   const startTitleEdit = () => {
     cancelTitleRef.current = false
@@ -752,30 +775,20 @@ function Notepad() {
             ],
           ]}
         />
-        <div className="zoom-cluster">
         <Button
+          className="top-delete"
           size="md"
-          aria-label="缩小"
-          title="缩小 (Ctrl+-)"
-          onClick={() => setZoom(value => clampZoom(value - 0.1))}
+          destructive
+          aria-label="删除便笺"
+          title="删除便笺"
+          onClick={() => setDeletePrompt(true)}
           icon={
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M3.5 8h9" />
+            <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" strokeLinejoin="round">
+              <path d="M3 4.5h10M6.5 4.5V3.2a.7.7 0 0 1 .7-.7h1.6a.7.7 0 0 1 .7.7v1.3" />
+              <path d="m4.3 4.5.5 8.3a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.5-8.3" />
             </svg>
           }
         />
-        <Button
-          size="md"
-          aria-label="放大"
-          title="放大 (Ctrl++)"
-          onClick={() => setZoom(value => clampZoom(value + 0.1))}
-          icon={
-            <svg width="15" height="15" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round">
-              <path d="M3.5 8h9M8 3.5v9" />
-            </svg>
-          }
-        />
-        </div>
         <Menu
           className="top-menu"
           aria-label="更多"
@@ -877,6 +890,39 @@ function Notepad() {
         }
       >
         <p className="close-prompt-text">便笺里还有未保存的内容，要先保存吗？</p>
+      </Modal>
+
+      <Modal
+        open={deletePrompt}
+        onOpenChange={open => {
+          if (!open) setDeletePrompt(false)
+        }}
+        title="删除便笺"
+        size="md"
+        closeButton={false}
+        footer={
+          <>
+            <Button variant="glass" onClick={() => setDeletePrompt(false)}>
+              取消
+            </Button>
+            <Button
+              variant="glass"
+              destructive
+              onClick={() => {
+                setDeletePrompt(false)
+                void deleteNote()
+              }}
+            >
+              删除
+            </Button>
+          </>
+        }
+      >
+        <p className="close-prompt-text">
+          {file
+            ? '确定删除这个便笺吗？本地文件也会一起删除，且无法恢复。'
+            : '确定删除这个便笺吗？内容无法恢复。'}
+        </p>
       </Modal>
 
       <Modal

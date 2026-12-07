@@ -5,6 +5,7 @@ import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { invoke } from '@tauri-apps/api/core'
 import StarterKit from '@tiptap/starter-kit'
+import HardBreak from '@tiptap/extension-hard-break'
 import { Button, ContextMenu } from 'glisse'
 import { DrawSurface, PEN_BY_ID, PENS, Toolbar, toPng, useDrawing } from 'drawesome'
 import type { Stroke, ToolId, ToolState } from 'drawesome'
@@ -41,6 +42,7 @@ const extensions = [
     code: false,
     codeBlock: false,
     heading: false,
+    hardBreak: false,
     horizontalRule: false,
     link: false,
     listItem: false,
@@ -48,6 +50,11 @@ const extensions = [
     orderedList: false,
     strike: false,
     underline: false,
+  }),
+  HardBreak.extend({
+    renderHTML({ HTMLAttributes }) {
+      return ['span', { class: 'hard-break' }, ['br', HTMLAttributes]]
+    },
   }),
   SelectableImage,
   FileAttachment,

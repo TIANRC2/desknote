@@ -108,11 +108,8 @@ input {
   outline: none;
 }
 
-.zoom-cluster {
+.top-delete {
   flex: none;
-  display: flex;
-  align-items: center;
-  gap: 6px;
   pointer-events: auto;
 }
 
@@ -154,7 +151,7 @@ input {
   display: flex;
   flex-direction: column;
   font-size: calc(16px * var(--editor-zoom));
-  line-height: 1.8;
+  line-height: 1.4;
   letter-spacing: 0.002em;
   color: var(--ink);
   transition: font-size 0.15s ease;
@@ -208,13 +205,37 @@ input {
 }
 
 .ProseMirror p {
-  margin: 0 0 1.05em;
+  margin: 0 0 0.2em;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 
 .ProseMirror p:last-child {
   margin-bottom: 0;
+}
+
+/* 换行标记：低对比、不抢正文；伪元素不进保存的 HTML */
+.ProseMirror p:not(:last-child)::after,
+.ProseMirror .hard-break::before {
+  content: '↵';
+  color: var(--ink-3);
+  font-size: 0.62em;
+  line-height: 1;
+  padding: 0 0.18em;
+  vertical-align: 0.08em;
+  opacity: 0.55;
+  user-select: none;
+  pointer-events: none;
+}
+
+.ProseMirror .hard-break {
+  display: inline;
+}
+
+.ProseMirror .hard-break br {
+  display: block;
+  content: '';
+  margin-top: -0.1em;
 }
 
 .ProseMirror strong {
