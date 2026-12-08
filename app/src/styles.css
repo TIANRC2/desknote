@@ -214,10 +214,9 @@ input {
   margin-bottom: 0;
 }
 
-/* 换行标记：低对比、不抢正文；伪元素不进保存的 HTML */
-.ProseMirror p:not(:last-child)::after,
+/* 换行标记：低对比、不抢正文；装饰不进保存的 HTML */
+.ProseMirror .line-mark,
 .ProseMirror .hard-break::before {
-  content: '↵';
   color: var(--ink-3);
   font-size: 0.62em;
   line-height: 1;
@@ -226,6 +225,17 @@ input {
   opacity: 0.55;
   user-select: none;
   pointer-events: none;
+}
+
+.ProseMirror .line-mark::before,
+.ProseMirror .hard-break::before {
+  content: '↵';
+}
+
+/* 行尾 widget 会让 PM 在段末补一个 <br>，它落在选区里时浏览器会画成一条竖条；
+   每段都有行尾标记撑着行高，所以可以直接藏掉 */
+.ProseMirror > :not(:last-child) > br.ProseMirror-trailingBreak {
+  display: none;
 }
 
 .ProseMirror .hard-break {
@@ -289,6 +299,12 @@ input {
   border-radius: 6px;
   background: rgba(11, 99, 246, 0.12);
   pointer-events: none;
+}
+
+/* Ctrl 追加的文字区间不在原生选区里，用同样的蓝色高亮 */
+.ProseMirror .is-extra-selected {
+  border-radius: 2px;
+  background: rgba(11, 99, 246, 0.22);
 }
 
 /* 非图片附件在正文里显示成一枚文件名卡片 */

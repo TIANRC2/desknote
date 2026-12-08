@@ -13,9 +13,13 @@ import 'drawesome/styles.css'
 import {
   AutoAdded,
   FileAttachment,
+  LineMarks,
   SelectableImage,
   SelectedImages,
+  excludeTextRange,
+  extraTextRanges,
   imagePosFromDom,
+  mergeTextRanges,
   selectedImagePositions,
   selectedImagesKey,
   setImageSelection,
@@ -60,6 +64,7 @@ const extensions = [
   FileAttachment,
   SelectedImages,
   AutoAdded,
+  LineMarks,
   SearchHighlight,
 ]
 
@@ -411,6 +416,7 @@ export function Editor({
     const applyRange = (
       start: { x: number; y: number },
       end: { x: number; y: number },
+      additive = false,
     ) => {
       const rect = {
         left: Math.min(start.x, end.x),
@@ -426,7 +432,34 @@ export function Editor({
       if (!images.length && !text) return
 
       try {
-        setImageSelection(ed, images, text ?? undefined)
+        if (!additive) {
+          setImageSelection(ed, images, text ?? undefined)
+        } else {
+          const current = ed.state.selection
+          const previous = current.empty
+            ? []
+            : [{ from: current.from, to: current.to }]
+          const mergedImages = Array.from(
+            new Set([...selectedImagePositions(ed.state), ...images]),
+          )
+          if (text) {
+            // 新框到的文字当主选区，旧的主选区收进追加区间；中间没框到的内容不选。
+            // 和主选区重叠的部分要挖掉，否则同一段文字会叠两层高亮
+            const extras = excludeTextRange(
+              mergeTextRanges([...extraTextRanges(ed.state), ...previous]),
+              text,
+            )
+            setImageSelection(ed, mergedImages, text, extras)
+          } else {
+            // 只框到图片：文字选区和追加区间原样保留
+            setImageSelection(
+              ed,
+              mergedImages,
+              current.empty ? undefined : previous[0],
+              extraTextRanges(ed.state),
+            )
+          }
+        }
         onSelectionRef.current(selectionInfo(ed))
       } catch {
         // 端点落在图片内部时无法构造文本选区，退回光标
@@ -442,47 +475,74 @@ export function Editor({
       if (target.closest('.image-preview')) return
       const imageEl = target.closest('.image-node') as HTMLElement | null
       const startedOnText = !!target.closest('p') && !imageEl
+      // Ctrl 拖动要合并到已有选区，放行的话浏览器会先把旧选区清掉
+      const additive = event.ctrlKey || event.metaKey
 
-      if (!startedOnText) {
+      if (!startedOnText || additive) {
         event.preventDefault()
         event.stopPropagation()
       }
 
       const start = { x: event.clientX, y: event.clientY }
+      const scroll0 = { left: root.scrollLeft, top: root.scrollTop }
+      // 拖动中滚动时起点跟着内容走，选框才会一起变长
+      const startNow = () => ({
+        x: start.x - (root.scrollLeft - scroll0.left),
+        y: start.y - (root.scrollTop - scroll0.top),
+      })
       let last = { x: start.x, y: start.y }
       let dragging = false
       let sawImage = false
 
-      const rectNow = () => ({
-        left: Math.min(start.x, last.x),
-        top: Math.min(start.y, last.y),
-        right: Math.max(start.x, last.x),
-        bottom: Math.max(start.y, last.y),
-      })
+      const rectNow = () => {
+        const origin = startNow()
+        return {
+          left: Math.min(origin.x, last.x),
+          top: Math.min(origin.y, last.y),
+          right: Math.max(origin.x, last.x),
+          bottom: Math.max(origin.y, last.y),
+        }
+      }
+
+      const draw = () => {
+        const rect = rectNow()
+        if (startedOnText && !sawImage && !additive) {
+          sawImage = imagesInRect(rect).length > 0
+          if (!sawImage) return
+        }
+
+        // 起点滚出视野后选框会越界，裁到编辑区里再画
+        const box = root.getBoundingClientRect()
+        const left = Math.max(rect.left, box.left)
+        const top = Math.max(rect.top, box.top)
+        const right = Math.min(rect.right, box.right)
+        const bottom = Math.min(rect.bottom, box.bottom)
+        marquee.style.display = 'block'
+        marquee.style.left = `${left}px`
+        marquee.style.top = `${top}px`
+        marquee.style.width = `${Math.max(1, right - left)}px`
+        marquee.style.height = `${Math.max(1, bottom - top)}px`
+      }
 
       const onMove = (move: MouseEvent) => {
         last = { x: move.clientX, y: move.clientY }
         if (!dragging && Math.hypot(last.x - start.x, last.y - start.y) < 4) return
         dragging = true
+        draw()
+      }
 
-        const rect = rectNow()
-        if (startedOnText && !sawImage) {
-          sawImage = imagesInRect(rect).length > 0
-          if (!sawImage) return
-        }
-
-        marquee.style.display = 'block'
-        marquee.style.left = `${rect.left}px`
-        marquee.style.top = `${rect.top}px`
-        marquee.style.width = `${Math.max(1, rect.right - rect.left)}px`
-        marquee.style.height = `${Math.max(1, rect.bottom - rect.top)}px`
+      const onScroll = () => {
+        if (dragging) draw()
       }
 
       const onUp = (up: MouseEvent) => {
         document.removeEventListener('mousemove', onMove)
         document.removeEventListener('mouseup', onUp)
+        root.removeEventListener('scroll', onScroll)
         cancelDrag = null
         marquee.style.display = 'none'
+
+        const origin = startNow()
 
         if (!dragging) {
           if (imageEl) {
@@ -497,32 +557,34 @@ export function Editor({
                 if (src) setPreview({ src, pos })
               }
             }
-          } else if (!startedOnText) {
+          } else if (!startedOnText || additive) {
             placeCaret(start.x, start.y)
           }
           return
         }
 
         const rect = {
-          left: Math.min(start.x, up.clientX),
-          top: Math.min(start.y, up.clientY),
-          right: Math.max(start.x, up.clientX),
-          bottom: Math.max(start.y, up.clientY),
+          left: Math.min(origin.x, up.clientX),
+          top: Math.min(origin.y, up.clientY),
+          right: Math.max(origin.x, up.clientX),
+          bottom: Math.max(origin.y, up.clientY),
         }
 
         // 从文字开始、但没碰到任何图片：保留浏览器原生文字选区
-        if (startedOnText && imagesInRect(rect).length === 0) return
+        if (!additive && startedOnText && imagesInRect(rect).length === 0) return
 
-        applyRange(start, { x: up.clientX, y: up.clientY })
+        applyRange(origin, { x: up.clientX, y: up.clientY }, additive)
       }
 
       cancelDrag?.()
       cancelDrag = () => {
         document.removeEventListener('mousemove', onMove)
         document.removeEventListener('mouseup', onUp)
+        root.removeEventListener('scroll', onScroll)
       }
       document.addEventListener('mousemove', onMove)
       document.addEventListener('mouseup', onUp)
+      root.addEventListener('scroll', onScroll)
     }
 
     root.addEventListener('mousedown', onMouseDown, true)

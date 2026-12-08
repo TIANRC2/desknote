@@ -1,5 +1,5 @@
 import type { Editor } from '@tiptap/core'
-import { selectedImagePositions } from './extensions'
+import { selectedImagePositions, selectedTextRanges } from './extensions'
 import { attachmentKey } from './image'
 
 export type SelectionInfo = {
@@ -25,18 +25,19 @@ export function attachmentRefs(editor: Editor): string[] {
 }
 
 export function selectionInfo(editor: Editor): SelectionInfo {
-  // 框选可能同时选中图片和文字，两边都要算
+  // 框选可能同时选中图片和文字，两边都要算；Ctrl 追加的文字区间也要算
   const images = new Set(selectedImagePositions(editor.state))
-  const { from, to, empty } = editor.state.selection
+  const ranges = selectedTextRanges(editor.state)
 
   let files = 0
-  if (!empty) {
+  let chars = 0
+  for (const { from, to } of ranges) {
     editor.state.doc.nodesBetween(from, to, (node, pos) => {
       if (node.type.name === 'image') images.add(pos)
       if (node.type.name === 'file') files += 1
     })
+    chars += editor.state.doc.textBetween(from, to, '\n').trim().length
   }
 
-  const chars = empty ? 0 : editor.state.doc.textBetween(from, to, '\n').trim().length
   return { text: chars > 0, chars, images: images.size, files }
 }

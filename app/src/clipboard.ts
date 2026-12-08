@@ -1,7 +1,12 @@
 import type { Editor } from '@tiptap/core'
 import { DOMSerializer } from '@tiptap/pm/model'
 import { invoke } from '@tauri-apps/api/core'
-import { captureDeletion, deleteCaptured, selectedImagePositions } from './extensions'
+import {
+  captureDeletion,
+  deleteCaptured,
+  selectedImagePositions,
+  selectedTextRanges,
+} from './extensions'
 import { isImageSource } from './image'
 
 export type ClipboardFile = { name: string; file: string }
@@ -19,9 +24,9 @@ export function isTauri() {
 }
 
 export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
-  const { from, to, empty } = editor.state.selection
+  const ranges = selectedTextRanges(editor.state)
   const custom = selectedImagePositions(editor.state)
-  if (empty && !custom.length) return null
+  if (!ranges.length && !custom.length) return null
 
   const serializer = DOMSerializer.fromSchema(editor.schema)
   const holder = document.createElement('div')
@@ -38,38 +43,48 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
   }
 
   // 选区外的图片按文档顺序补在文字前后；选区内的图片已经跟着切片走了
-  const manual = new Set<Node>()
   const appendImage = (pos: number) => {
     const node = editor.state.doc.nodeAt(pos)
     if (node?.type.name !== 'image') return
-    const element = serializer.serializeNode(node)
-    holder.appendChild(element)
-    manual.add(element)
+    holder.appendChild(serializer.serializeNode(node))
     if (isImageSource(node.attrs.src)) {
       images.push(node.attrs.src)
       addLabel(`图片${++imageNumber}`)
     }
   }
-  for (const pos of custom) if (empty || pos < from) appendImage(pos)
+  const inRanges = (pos: number) => ranges.some(range => pos >= range.from && pos < range.to)
+  const sortedImages = [...custom].sort((a, b) => a - b)
+  let nextImage = 0
+  const appendImagesBefore = (limit: number) => {
+    while (nextImage < sortedImages.length && sortedImages[nextImage] < limit) {
+      const pos = sortedImages[nextImage++]
+      if (!inRanges(pos)) appendImage(pos)
+    }
+  }
 
-  let text = ''
-  if (!empty) {
+  const texts: string[] = []
+  for (const { from, to } of ranges) {
+    appendImagesBefore(from)
+
     const slice = editor.state.doc.cut(from, to)
-    holder.appendChild(serializer.serializeFragment(slice.content))
+    const fragment = document.createDocumentFragment()
+    fragment.appendChild(serializer.serializeFragment(slice.content))
+
+    if (preview.length && !/\s$/.test(preview[preview.length - 1])) preview.push(' ')
     // 按文档顺序把纯文本切成段，图片/文件名落在它原来的位置
-    const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
+    const walker = document.createTreeWalker(
+      fragment,
+      NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT,
+    )
     let node: Node | null = walker.nextNode()
     while (node) {
       if (node.nodeType === Node.TEXT_NODE) {
         // 文件名的文字已经由外层 .note-file 的 addLabel 记过，别再记一遍
         if (!node.parentElement?.closest('.note-file')) preview.push(node.textContent ?? '')
       } else if (node instanceof HTMLImageElement) {
-        // 前面手动补进去的图已经记过一次，不要再算一遍
-        if (!manual.has(node)) {
-          const src = node.getAttribute('src')
-          if (isImageSource(src)) images.push(src)
-          addLabel(`图片${++imageNumber}`)
-        }
+        const src = node.getAttribute('src')
+        if (isImageSource(src)) images.push(src)
+        addLabel(`图片${++imageNumber}`)
       } else if (node instanceof HTMLElement && node.classList.contains('note-file')) {
         const name = node.textContent?.trim() || '文件'
         const file = node.getAttribute('data-file')
@@ -78,18 +93,23 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
       }
       node = walker.nextNode()
     }
+
+    holder.appendChild(fragment)
     // 段落之间的换行由 blockSeparator 补，段内 <br>（hardBreak）要自己补，否则纯文本粘出去会连成一行
-    text = editor.state.doc.textBetween(
-      from,
-      to,
-      '\n',
-      node => (node.type.name === 'hardBreak' ? '\n' : ''),
+    texts.push(
+      editor.state.doc.textBetween(
+        from,
+        to,
+        '\n',
+        node => (node.type.name === 'hardBreak' ? '\n' : ''),
+      ),
     )
   }
 
-  // pos === to 的图片不在切片里（cut 是右开区间），但框选已经选中了它
-  for (const pos of custom) if (!empty && pos >= to) appendImage(pos)
+  // 最后一段选区之后的图片补在末尾；pos === to 的图不在切片里（cut 是右开区间）
+  appendImagesBefore(Infinity)
 
+  const text = texts.filter(Boolean).join('\n')
   if (!holder.childNodes.length) return null
   return { html: holder.innerHTML, text, preview: preview.join('').trim() || text, images, files }
 }

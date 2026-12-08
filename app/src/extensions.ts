@@ -86,6 +86,49 @@ export function selectedImagePositions(state: EditorState): number[] {
   return set ? Array.from(set).sort((a, b) => a - b) : []
 }
 
+export type TextRange = { from: number; to: number }
+
+// Ctrl 拖框追加的文字区间：主选区只放得下一段，其余存在这里
+export const extraTextRangesKey = new PluginKey<TextRange[]>('extraTextRanges')
+
+export function extraTextRanges(state: EditorState): TextRange[] {
+  return extraTextRangesKey.getState(state) ?? []
+}
+
+export function mergeTextRanges(ranges: TextRange[]): TextRange[] {
+  const sorted = [...ranges].sort((a, b) => a.from - b.from)
+  const merged: TextRange[] = []
+  for (const range of sorted) {
+    if (range.to <= range.from) continue
+    const last = merged[merged.length - 1]
+    if (last && range.from <= last.to) {
+      last.to = Math.max(last.to, range.to)
+    } else {
+      merged.push({ ...range })
+    }
+  }
+  return merged
+}
+
+// 从区间里挖掉主选区已经覆盖的一段，避免同一段内容画两层高亮
+export function excludeTextRange(ranges: TextRange[], cut: TextRange): TextRange[] {
+  return ranges.flatMap(range => {
+    if (range.to <= cut.from || range.from >= cut.to) return [range]
+    const rest: TextRange[] = []
+    if (range.from < cut.from) rest.push({ from: range.from, to: cut.from })
+    if (range.to > cut.to) rest.push({ from: cut.to, to: range.to })
+    return rest
+  })
+}
+
+// 主选区和追加区间一起算；复制、剪切、删除都按合并后的区间处理
+export function selectedTextRanges(state: EditorState): TextRange[] {
+  const { from, to, empty } = state.selection
+  const ranges = extraTextRanges(state).slice()
+  if (!empty) ranges.push({ from, to })
+  return mergeTextRanges(ranges)
+}
+
 export function imagePosFromDom(editor: Editor, dom: HTMLElement): number | null {
   let found: number | null = null
   editor.state.doc.descendants((node, pos) => {
@@ -98,15 +141,20 @@ export function imagePosFromDom(editor: Editor, dom: HTMLElement): number | null
   return found
 }
 
-// range 是同时选中的文字：框选会同时框到文字和图片，两部分都要保留
+// range 是同时选中的文字：框选会同时框到文字和图片，两部分都要保留。
+// extraRanges 是 Ctrl 追加的其余文字区间
 export function setImageSelection(
   editor: Editor,
   positions: number[],
   range?: { from: number; to: number },
+  extraRanges?: TextRange[],
 ) {
   const next = new Set(positions)
   const first = Array.from(next).sort((a, b) => a - b)[0]
   const tr = editor.state.tr.setMeta(selectedImagesKey, next)
+  if (extraRanges !== undefined) {
+    tr.setMeta(extraTextRangesKey, extraRanges)
+  }
 
   if (range) {
     tr.setSelection(TextSelection.create(editor.state.doc, range.from, range.to))
@@ -120,15 +168,15 @@ export function setImageSelection(
 
 // 图片多选和文字选区合成要删的区段（从后往前）；剪切和 Backspace/Delete 共用
 function deletionRanges(state: EditorState) {
-  const { from, to, empty } = state.selection
+  const text = selectedTextRanges(state)
   const ranges = selectedImagePositions(state).flatMap(pos => {
     const node = state.doc.nodeAt(pos)
     if (!node) return []
     // 已经落在文字选区里的图会跟着选区一起删，别重复删
-    if (!empty && pos >= from && pos + node.nodeSize <= to) return []
+    if (text.some(range => pos >= range.from && pos + node.nodeSize <= range.to)) return []
     return [{ from: pos, to: pos + node.nodeSize }]
   })
-  if (!empty) ranges.push({ from, to })
+  ranges.push(...text)
   return ranges.sort((a, b) => b.from - a.from)
 }
 
@@ -199,7 +247,12 @@ export const SelectedImages = Extension.create({
           // 不拦截的话 Backspace 只会删光标旁边的图（往往是没选中的那张）
           handleKeyDown(view, event) {
             if (event.key !== 'Backspace' && event.key !== 'Delete') return false
-            if (!selectedImagePositions(view.state).length) return false
+            if (
+              !selectedImagePositions(view.state).length &&
+              !extraTextRanges(view.state).length
+            ) {
+              return false
+            }
             applyDeletion(view, view.state)
             return true
           },
@@ -230,9 +283,31 @@ export const SelectedImages = Extension.create({
               }
             }
 
+            // 追加的文字区间不在原生选区里，自己画高亮
+            for (const range of extraTextRanges(state)) {
+              decorations.push(
+                Decoration.inline(range.from, range.to, {
+                  class: 'is-extra-selected',
+                }),
+              )
+            }
+
             return decorations.length
               ? DecorationSet.create(state.doc, decorations)
               : null
+          },
+        },
+      }),
+      new Plugin<TextRange[]>({
+        key: extraTextRangesKey,
+
+        state: {
+          init: () => [],
+          apply(tr, ranges) {
+            const meta = tr.getMeta(extraTextRangesKey)
+            if (meta !== undefined) return meta as TextRange[]
+            if (tr.docChanged || tr.selectionSet) return []
+            return ranges
           },
         },
       }),
@@ -276,6 +351,46 @@ export const AutoAdded = Extension.create({
               next = next.filter(item => item.id !== action.remove)
             }
             return next
+          },
+        },
+      }),
+    ]
+  },
+})
+
+// 段落末尾的换行标记。空段落和以图片结尾的段落会被补一个 <br>，
+// 纯 CSS 的 ::after 排在它后面会被挤到下一行，所以用 widget 插在 <br> 前面。
+// 同一个 DOM 构造函数保证 eq 成立，PM 复用节点，不会每次输入都重建
+function lineMarkDOM() {
+  const mark = document.createElement('span')
+  mark.className = 'line-mark'
+  // 符号用 ::before 画：widget 里放真实文字的话，选区经过它时会被浏览器涂上高亮
+  // 只是视觉提示，别让读屏软件把它念进正文
+  mark.setAttribute('aria-hidden', 'true')
+  return mark
+}
+
+export const LineMarks = Extension.create({
+  name: 'lineMarks',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin({
+        props: {
+          decorations(state) {
+            const { doc } = state
+            const marks: Decoration[] = []
+            doc.forEach((node, offset, index) => {
+              // 最后一段的末尾就是文档末尾，不标
+              if (index === doc.childCount - 1 || !node.isTextblock) return
+              marks.push(
+                Decoration.widget(offset + node.nodeSize - 1, lineMarkDOM, {
+                  side: 1,
+                  ignoreSelection: true,
+                }),
+              )
+            })
+            return DecorationSet.create(doc, marks)
           },
         },
       }),
