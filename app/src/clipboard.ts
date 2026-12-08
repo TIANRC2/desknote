@@ -1,7 +1,8 @@
 import type { Editor } from '@tiptap/core'
 import { DOMSerializer } from '@tiptap/pm/model'
 import { invoke } from '@tauri-apps/api/core'
-import { selectedImagePositions } from './extensions'
+import { captureDeletion, deleteCaptured, selectedImagePositions } from './extensions'
+import { isImageSource } from './image'
 
 export type ClipboardFile = { name: string; file: string }
 
@@ -44,7 +45,7 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
     const element = serializer.serializeNode(node)
     holder.appendChild(element)
     manual.add(element)
-    if (typeof node.attrs.src === 'string' && node.attrs.src.startsWith('data:image/')) {
+    if (isImageSource(node.attrs.src)) {
       images.push(node.attrs.src)
       addLabel(`图片${++imageNumber}`)
     }
@@ -66,7 +67,7 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
         // 前面手动补进去的图已经记过一次，不要再算一遍
         if (!manual.has(node)) {
           const src = node.getAttribute('src')
-          if (src?.startsWith('data:image/')) images.push(src)
+          if (isImageSource(src)) images.push(src)
           addLabel(`图片${++imageNumber}`)
         }
       } else if (node instanceof HTMLElement && node.classList.contains('note-file')) {
@@ -86,7 +87,8 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
     )
   }
 
-  for (const pos of custom) if (!empty && pos > to) appendImage(pos)
+  // pos === to 的图片不在切片里（cut 是右开区间），但框选已经选中了它
+  for (const pos of custom) if (!empty && pos >= to) appendImage(pos)
 
   if (!holder.childNodes.length) return null
   return { html: holder.innerHTML, text, preview: preview.join('').trim() || text, images, files }
@@ -109,13 +111,26 @@ export async function copyImage(src: string): Promise<void> {
   await navigator.clipboard.write([new ClipboardItem({ [blob.type]: blob })])
 }
 
-export async function copySelection(editor: Editor): Promise<void> {
+// 复制成功后再删；附件缺失或剪贴板被占用时保留内容
+export async function cutSelection(editor: Editor): Promise<void> {
+  const pending = captureDeletion(editor)
+  if (!pending.ranges.length) return
+  if (!(await copySelection(editor))) {
+    window.alert('图片或附件没有完整写进剪贴板，内容已保留')
+    return
+  }
+  if (!deleteCaptured(editor, pending)) {
+    window.alert('便笺在复制期间发生了变化，内容已保留')
+  }
+}
+
+// 返回是否完整写入了图片和附件；剪切据此决定能不能删原内容
+export async function copySelection(editor: Editor): Promise<boolean> {
   const payload = getSelectionPayload(editor)
-  if (!payload) return
+  if (!payload) return true
 
   if (isTauri()) {
-    await invoke('copy_selection', payload)
-    return
+    return await invoke<boolean>('copy_selection', payload)
   }
 
   const item = new ClipboardItem({
@@ -125,7 +140,9 @@ export async function copySelection(editor: Editor): Promise<void> {
 
   try {
     await navigator.clipboard.write([item])
+    return true
   } catch {
     await navigator.clipboard.writeText(payload.text)
+    return payload.images.length === 0 && payload.files.length === 0
   }
 }

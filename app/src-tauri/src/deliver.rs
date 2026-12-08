@@ -1,16 +1,17 @@
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use crate::attachments;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::UI::Input::KeyboardAndMouse::{
-    GetAsyncKeyState, RegisterHotKey, SendInput, UnregisterHotKey, HOT_KEY_MODIFIERS, INPUT,
-    INPUT_0, INPUT_KEYBOARD, KEYBDINPUT, KEYBD_EVENT_FLAGS, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL,
-    MOD_NOREPEAT, MOD_SHIFT, MOD_WIN, VIRTUAL_KEY, VK_CONTROL, VK_LWIN, VK_MENU, VK_RWIN, VK_SHIFT,
-    VK_V,
+    GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
+    KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
+    RegisterHotKey, SendInput, UnregisterHotKey, VIRTUAL_KEY, VK_C, VK_CONTROL, VK_LWIN, VK_MENU,
+    VK_RWIN, VK_SHIFT, VK_SNAPSHOT, VK_V,
 };
 use windows::Win32::UI::WindowsAndMessaging::{
     CallNextHookEx, DispatchMessageW, GetForegroundWindow, GetMessageW, GetWindowThreadProcessId,
@@ -19,7 +20,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use crate::clipboard::{write_clipboard, ClipFile};
+use crate::clipboard::{ClipFile, write_clipboard};
 use crate::hud;
 use crate::panel;
 
@@ -118,7 +119,15 @@ pub fn stash_file_refs(app: &AppHandle) -> Vec<String> {
         .lock()
         .unwrap()
         .iter()
-        .flat_map(|payload| payload.files.iter().map(|file| file.file.clone()))
+        .flat_map(|payload| {
+            payload.files.iter().map(|file| file.file.clone()).chain(
+                payload
+                    .images
+                    .iter()
+                    .filter_map(|src| attachments::key_from_reference(src))
+                    .map(str::to_string),
+            )
+        })
         .collect()
 }
 
@@ -365,6 +374,17 @@ unsafe extern "system" fn paste_hook(code: i32, wparam: WPARAM, lparam: LPARAM) 
                 V_DOWN.store(false, Ordering::SeqCst);
             }
         }
+
+        // 打开 Win+V 又取消后紧接着复制/截图：这次变化是新内容，不是历史粘贴
+        if down && (vk == VK_C.0 as u32 || vk == VK_SNAPSHOT.0 as u32) {
+            let injected = info.flags.0 & LLKHF_INJECTED.0 != 0;
+            let ctrl = key_down(VK_CONTROL);
+            let alt = key_down(VK_MENU);
+            let win = key_down(VK_LWIN) || key_down(VK_RWIN);
+            if !injected && (vk == VK_SNAPSHOT.0 as u32 || (ctrl && !alt && !win)) {
+                HISTORY_AT.store(0, Ordering::Relaxed);
+            }
+        }
     }
     unsafe { CallNextHookEx(None, code, wparam, lparam) }
 }
@@ -530,7 +550,11 @@ fn key_input(key: VIRTUAL_KEY, up: bool) -> INPUT {
             ki: KEYBDINPUT {
                 wVk: key,
                 wScan: 0,
-                dwFlags: if up { KEYEVENTF_KEYUP } else { KEYBD_EVENT_FLAGS(0) },
+                dwFlags: if up {
+                    KEYEVENTF_KEYUP
+                } else {
+                    KEYBD_EVENT_FLAGS(0)
+                },
                 time: 0,
                 dwExtraInfo: 0,
             },
@@ -548,7 +572,12 @@ fn images_only_html(images: &[String]) -> String {
 fn files_html(files: &[ClipFile]) -> String {
     files
         .iter()
-        .map(|file| format!("<p><span class=\"note-file\">{}</span></p>", escape_html(&file.name)))
+        .map(|file| {
+            format!(
+                "<p><span class=\"note-file\">{}</span></p>",
+                escape_html(&file.name)
+            )
+        })
         .collect()
 }
 
@@ -586,7 +615,11 @@ fn parse_hotkey(value: &str) -> Option<(HOT_KEY_MODIFIERS, u32)> {
     let mut modifiers = 0u32;
     let mut key = None;
 
-    for part in value.split('+').map(str::trim).filter(|part| !part.is_empty()) {
+    for part in value
+        .split('+')
+        .map(str::trim)
+        .filter(|part| !part.is_empty())
+    {
         let lower = part.to_ascii_lowercase();
         match lower.as_str() {
             "ctrl" | "control" => modifiers |= MOD_CONTROL.0,
@@ -617,7 +650,10 @@ fn key_code(name: &str) -> Option<u32> {
         }
     }
 
-    if let Some(number) = name.strip_prefix('f').and_then(|rest| rest.parse::<u32>().ok()) {
+    if let Some(number) = name
+        .strip_prefix('f')
+        .and_then(|rest| rest.parse::<u32>().ok())
+    {
         if (1..=24).contains(&number) {
             return Some(0x70 + number - 1);
         }
@@ -680,13 +716,19 @@ mod tests {
             name: "a<b>.pdf".to_string(),
             file: "1/a.pdf".to_string(),
         }]);
-        assert_eq!(html, "<p><span class=\"note-file\">a&lt;b&gt;.pdf</span></p>");
+        assert_eq!(
+            html,
+            "<p><span class=\"note-file\">a&lt;b&gt;.pdf</span></p>"
+        );
     }
 
     #[test]
     fn default_hotkeys_parse() {
         let (modifiers, key) = parse_hotkey("Ctrl+Alt+Shift+V").unwrap();
-        assert_eq!(modifiers.0 & !MOD_NOREPEAT.0, MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0);
+        assert_eq!(
+            modifiers.0 & !MOD_NOREPEAT.0,
+            MOD_CONTROL.0 | MOD_ALT.0 | MOD_SHIFT.0
+        );
         assert_eq!(key, 'V' as u32);
 
         assert_eq!(parse_hotkey(DEFAULT_SHOW).unwrap().1, 'N' as u32);

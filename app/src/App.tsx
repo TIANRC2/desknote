@@ -10,7 +10,7 @@ import { Editor } from './Editor'
 import { attachmentRefs } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { autoAddedKey, autoAddedRange } from './extensions'
-import { copySelection, isTauri } from './clipboard'
+import { copySelection, cutSelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
@@ -278,10 +278,8 @@ function Notepad() {
         quitFlowRef.current = true
         const editor = editorRef.current
         if (editor && editor.getHTML() !== savedHtmlRef.current) {
-          const win = getCurrentWebviewWindow()
-          void win.unminimize()
-          void win.show()
-          void win.setFocus()
+          // 托盘退出的窗口常被别的程序挡住，交给 Rust 强制前置
+          void invoke('focus_window')
           setClosePrompt(true)
         } else {
           void finishClose()
@@ -669,6 +667,12 @@ function Notepad() {
     }
   }
 
+  const cutNow = () => {
+    if (editorRef.current) {
+      void cutSelection(editorRef.current).catch(error => console.error(error))
+    }
+  }
+
   const selectAll = () => {
     editorRef.current?.chain().focus().selectAll().run()
   }
@@ -867,6 +871,15 @@ function Notepad() {
                 'separator' as const,
               ]
             : []),
+          {
+            label: (
+              <>
+                剪切<span className="ctx-hint">Ctrl+X</span>
+              </>
+            ),
+            disabled: !selection.text && !selection.images && !selection.files,
+            onSelect: cutNow,
+          },
           {
             label: (
               <>

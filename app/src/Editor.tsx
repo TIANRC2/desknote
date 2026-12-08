@@ -23,8 +23,8 @@ import {
 import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
-import { fileToDataUrl, isImageFile } from './image'
-import { copyImage, copySelection, isTauri } from './clipboard'
+import { attachmentRef, fileToDataUrl, imageSrc, isImageFile } from './image'
+import { copyImage, copySelection, cutSelection, isTauri } from './clipboard'
 import { listen } from '@tauri-apps/api/event'
 
 type Props = {
@@ -99,21 +99,32 @@ export function Editor({
     })
   }, [])
 
-  // 编辑后把标注合成进原图，替换便笺里这张图片
-  const savePreview = (src: string) => {
-    const editor = editorRef.current
-    if (editor && preview) {
-      const node = editor.state.doc.nodeAt(preview.pos)
-      if (node?.type.name === 'image') {
+  // 编辑后把标注合成进新图，和粘贴进来的图片一样存进附件缓存
+  const savePreview = async (src: string) => {
+    if (!editorRef.current || !preview) return
+    const commit = (stored: string) => {
+      const editor = editorRef.current
+      const node = editor?.state.doc.nodeAt(preview.pos)
+      if (editor && node?.type.name === 'image') {
         editor.view.dispatch(
           editor.state.tr.setNodeMarkup(preview.pos, undefined, {
             ...node.attrs,
-            src,
+            src: stored,
           }),
         )
       }
+      setPreview(current => (current ? { ...current, src: stored } : current))
     }
-    setPreview(current => (current ? { ...current, src } : current))
+    if (isTauri() && src.startsWith('data:')) {
+      try {
+        commit(await invoke<string>('import_attachment', { data: src }))
+        return
+      } catch (error) {
+        // 导入失败就保留 data URI，标好的图不能因为存附件出错而丢
+        console.error('import image failed', error)
+      }
+    }
+    commit(src)
   }
 
   onReadyRef.current = onReady
@@ -134,15 +145,17 @@ export function Editor({
     const content = await Promise.all(
       accepted.map(async file => {
         const data = await fileToDataUrl(file)
-        if (isImageFile(file)) {
-          return { type: 'image', attrs: { src: data } }
-        }
+        const image = isImageFile(file)
         if (!isTauri()) {
+          if (image) return { type: 'image', attrs: { src: data } }
           console.warn('网页调试版不支持文件附件')
           return null
         }
         try {
           const stored = await invoke<string>('import_attachment', { data })
+          if (image) {
+            return { type: 'image', attrs: { src: attachmentRef(stored) } }
+          }
           return {
             type: 'file',
             attrs: {
@@ -238,6 +251,23 @@ export function Editor({
     }
     document.addEventListener('copy', handler)
     return () => document.removeEventListener('copy', handler)
+  }, [])
+
+  // Ctrl+X 走同一条复制管道，写进剪贴板后再删；写失败（剪贴板被占用）就不删
+  useEffect(() => {
+    const handler = (event: ClipboardEvent) => {
+      const ed = editorRef.current
+      if (!ed || !ed.view.hasFocus()) return
+      const custom = selectedImagePositions(ed.state)
+      if (!custom.length && ed.state.selection.empty) return
+      // ProseMirror 的 cut 处理器在 view.dom 上会先删选区、只写文字；
+      // 必须在捕获阶段截住，否则轮到我们时文字已经没了
+      event.preventDefault()
+      event.stopPropagation()
+      void cutSelection(ed).catch(error => console.error('cut failed', error))
+    }
+    document.addEventListener('cut', handler, true)
+    return () => document.removeEventListener('cut', handler, true)
   }, [])
 
   // 全局快捷键在便笺里按下时，等同于复制当前选区
@@ -463,8 +493,7 @@ export function Editor({
               } else {
                 // 单击缩略图查看大图，光标留在点击处，关掉浮层后接着编辑
                 placeCaret(start.x, start.y)
-                const src = (imageEl.querySelector('img') as HTMLImageElement | null)
-                  ?.src
+                const src = ed.state.doc.nodeAt(pos)?.attrs.src
                 if (src) setPreview({ src, pos })
               }
             }
@@ -675,9 +704,10 @@ function ImageViewer({
 }: {
   src: string
   onClose: () => void
-  onSave: (src: string) => void
+  onSave: (src: string) => void | Promise<void>
   onShift: (step: number) => void
 }) {
+  const display = imageSrc(src)
   const [scale, setScale] = useState(1)
   const [offset, setOffset] = useState({ x: 0, y: 0 })
   const [editing, setEditing] = useState(false)
@@ -1023,7 +1053,8 @@ function ImageViewer({
         ]
       : annotations
     for (const annotation of pending) paintAnnotation(ctx, annotation)
-    onSave(canvas.toDataURL('image/png'))
+    // 等图片存进附件缓存再退出编辑，避免紧接着保存便笺时存下旧图
+    await onSave(canvas.toDataURL('image/png'))
     setEditing(false)
   }
 
@@ -1095,7 +1126,9 @@ function ImageViewer({
         >
           <img
             ref={imgRef}
-            src={src}
+            // 图片走自定义协议，跨源取图后画到 canvas 需要 CORS；要在 src 之前设
+            crossOrigin="anonymous"
+            src={display}
             alt=""
             draggable={false}
             onLoad={event => {
@@ -1158,7 +1191,7 @@ function ImageViewer({
         </div>
       ) : (
         <img
-          src={src}
+          src={display}
           alt=""
           draggable={false}
           style={{

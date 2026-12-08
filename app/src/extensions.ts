@@ -4,6 +4,8 @@ import Image from '@tiptap/extension-image'
 import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
 import type { EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
+import type { EditorView } from '@tiptap/pm/view'
+import { imageSrc } from './image'
 
 const ImageBase = Image.extend({
   addNodeView() {
@@ -11,16 +13,20 @@ const ImageBase = Image.extend({
       const dom = document.createElement('span')
       dom.className = 'image-node'
       const img = document.createElement('img')
-      img.src = node.attrs.src
+      img.src = imageSrc(node.attrs.src)
       img.alt = node.attrs.alt ?? ''
       img.draggable = false
       dom.appendChild(img)
 
+      let src = node.attrs.src
       return {
         dom,
         update(updated: any) {
           if (updated.type.name !== 'image') return false
-          if (img.src !== updated.attrs.src) img.src = updated.attrs.src
+          if (updated.attrs.src !== src) {
+            src = updated.attrs.src
+            img.src = imageSrc(src)
+          }
           img.alt = updated.attrs.alt ?? ''
           return true
         },
@@ -112,6 +118,49 @@ export function setImageSelection(
   editor.view.focus()
 }
 
+// 图片多选和文字选区合成要删的区段（从后往前）；剪切和 Backspace/Delete 共用
+function deletionRanges(state: EditorState) {
+  const { from, to, empty } = state.selection
+  const ranges = selectedImagePositions(state).flatMap(pos => {
+    const node = state.doc.nodeAt(pos)
+    if (!node) return []
+    // 已经落在文字选区里的图会跟着选区一起删，别重复删
+    if (!empty && pos >= from && pos + node.nodeSize <= to) return []
+    return [{ from: pos, to: pos + node.nodeSize }]
+  })
+  if (!empty) ranges.push({ from, to })
+  return ranges.sort((a, b) => b.from - a.from)
+}
+
+function applyDeletion(view: EditorView, state: EditorState) {
+  const tr = state.tr
+  for (const range of deletionRanges(state)) {
+    tr.delete(range.from, range.to)
+  }
+  view.dispatch(tr)
+}
+
+export type DeletionPlan = {
+  doc: EditorState['doc']
+  ranges: { from: number; to: number }[]
+}
+
+// 剪切是异步的：先记下要删的区段，复制成功后按原位置删
+export function captureDeletion(editor: Editor): DeletionPlan {
+  return { doc: editor.state.doc, ranges: deletionRanges(editor.state) }
+}
+
+// 复制期间文档变了就不再按旧位置删，避免删错内容
+export function deleteCaptured(editor: Editor, plan: DeletionPlan): boolean {
+  if (!plan.ranges.length || editor.state.doc !== plan.doc) return false
+  const tr = editor.state.tr
+  for (const range of plan.ranges) {
+    tr.delete(range.from, range.to)
+  }
+  editor.view.dispatch(tr)
+  return true
+}
+
 export const SelectedImages = Extension.create({
   name: 'selectedImages',
 
@@ -150,24 +199,8 @@ export const SelectedImages = Extension.create({
           // 不拦截的话 Backspace 只会删光标旁边的图（往往是没选中的那张）
           handleKeyDown(view, event) {
             if (event.key !== 'Backspace' && event.key !== 'Delete') return false
-            const positions = selectedImagePositions(view.state)
-            if (!positions.length) return false
-
-            const { from, to, empty } = view.state.selection
-            const ranges = positions.flatMap(pos => {
-              const node = view.state.doc.nodeAt(pos)
-              if (!node) return []
-              // 已经落在文字选区里的图会跟着选区一起删，别重复删
-              if (!empty && pos >= from && pos + node.nodeSize <= to) return []
-              return [{ from: pos, to: pos + node.nodeSize }]
-            })
-            if (!empty) ranges.push({ from, to })
-
-            const tr = view.state.tr
-            for (const range of ranges.sort((a, b) => b.from - a.from)) {
-              tr.delete(range.from, range.to)
-            }
-            view.dispatch(tr)
+            if (!selectedImagePositions(view.state).length) return false
+            applyDeletion(view, view.state)
             return true
           },
 

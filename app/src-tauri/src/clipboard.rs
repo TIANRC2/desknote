@@ -1,6 +1,7 @@
 use base64::Engine;
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::io::Read;
 use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -8,13 +9,13 @@ use std::sync::{Mutex, MutexGuard};
 use std::thread::sleep;
 use std::time::Duration;
 use tauri::AppHandle;
-use windows::core::PCWSTR;
 use windows::Win32::Foundation::{HANDLE, HGLOBAL};
 use windows::Win32::System::DataExchange::{
     CloseClipboard, EmptyClipboard, GetClipboardSequenceNumber, OpenClipboard,
     RegisterClipboardFormatW, SetClipboardData,
 };
-use windows::Win32::System::Memory::{GlobalAlloc, GlobalLock, GlobalUnlock, GMEM_MOVEABLE};
+use windows::Win32::System::Memory::{GMEM_MOVEABLE, GlobalAlloc, GlobalLock, GlobalUnlock};
+use windows::core::PCWSTR;
 
 use crate::attachments;
 
@@ -55,17 +56,18 @@ pub fn copy_selection(
     text: String,
     images: Vec<String>,
     files: Vec<ClipFile>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     write_clipboard(app, &html, &text, &images, &files)
 }
 
+// 返回是否把请求的图片和文件都完整写进了剪贴板；剪切据此决定能不能删原内容
 pub fn write_clipboard(
     app: &AppHandle,
     html: &str,
     text: &str,
     images: &[String],
     files: &[ClipFile],
-) -> Result<(), String> {
+) -> Result<bool, String> {
     let dir = clip_dir();
     // 纯文字那一步不能清空目录：上一步刚投出去的文件可能还在被目标程序读取
     let prepared = if images.is_empty() && files.is_empty() {
@@ -75,7 +77,7 @@ pub fn write_clipboard(
         fs::create_dir_all(&dir).is_ok()
     };
     let image_paths = if prepared {
-        write_images(images, &dir)
+        write_images(app, images, &dir)
     } else {
         vec![None; images.len()]
     };
@@ -85,7 +87,10 @@ pub fn write_clipboard(
         Vec::new()
     };
 
-    write_formats(html, text, images, &image_paths, &file_paths)
+    // 缓存里的附件可能已经不在了；没写全就不能让剪切删掉原内容
+    let complete = image_paths.iter().all(Option::is_some) && file_paths.len() == files.len();
+    write_formats(html, text, images, &image_paths, &file_paths)?;
+    Ok(complete)
 }
 
 fn write_formats(
@@ -137,23 +142,44 @@ fn clip_dir() -> PathBuf {
 }
 
 // 与 images 一一对应；写不出来的位置是 None
-fn write_images(images: &[String], dir: &Path) -> Vec<Option<PathBuf>> {
+fn write_images(app: &AppHandle, images: &[String], dir: &Path) -> Vec<Option<PathBuf>> {
     images
         .iter()
         .enumerate()
         .map(|(index, src)| {
+            let path = |ext: &str| dir.join(format!("{:02}.{}", index + 1, ext));
+            // 便笺里的图片已经外置，直接从附件缓存复制，不必先转成 data URL
+            if let Some(key) = attachments::key_from_reference(src) {
+                let source = attachments::resolve(app, key)?;
+                let path = path(image_ext(head_mime(&source)?));
+                fs::copy(&source, &path).ok()?;
+                return Some(path);
+            }
             let (mime, bytes) = parse_data_url(src)?;
-            let ext = match mime {
-                "image/jpeg" => "jpg",
-                "image/webp" => "webp",
-                "image/gif" => "gif",
-                _ => "png",
-            };
-            let path = dir.join(format!("{:02}.{}", index + 1, ext));
+            let path = path(image_ext(mime));
             fs::write(&path, bytes).ok()?;
             Some(path)
         })
         .collect()
+}
+
+fn head_mime(path: &Path) -> Option<&'static str> {
+    let mut file = fs::File::open(path).ok()?;
+    let mut head = [0u8; 1024];
+    let read = file.read(&mut head).ok()?;
+    Some(attachments::image_mime(&head[..read]))
+}
+
+fn image_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/webp" => "webp",
+        "image/gif" => "gif",
+        "image/bmp" => "bmp",
+        "image/svg+xml" => "svg",
+        "image/avif" => "avif",
+        _ => "png",
+    }
 }
 
 // 附件按原文件名复制到临时目录；同一个名字出现多次时自动加序号
@@ -331,9 +357,7 @@ unsafe fn set_bytes(format: u32, bytes: &[u8]) -> Result<(), String> {
     }
 
     if !bytes.is_empty() {
-        unsafe {
-            std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len())
-        };
+        unsafe { std::ptr::copy_nonoverlapping(bytes.as_ptr(), pointer.cast::<u8>(), bytes.len()) };
     }
     let _ = unsafe { GlobalUnlock(handle) };
 
@@ -416,7 +440,10 @@ mod tests {
         let bytes = build_dropfiles(&[PathBuf::from(r"C:\Temp\01.png")]);
         assert_eq!(u32::from_le_bytes(bytes[0..4].try_into().unwrap()), 20);
         assert_eq!(i32::from_le_bytes(bytes[16..20].try_into().unwrap()), 1);
-        assert_eq!(bytes.len(), 20 + (r"C:\Temp\01.png".encode_utf16().count() + 2) * 2);
+        assert_eq!(
+            bytes.len(),
+            20 + (r"C:\Temp\01.png".encode_utf16().count() + 2) * 2
+        );
     }
 
     #[test]
@@ -426,7 +453,9 @@ mod tests {
         let dir = clip_dir();
         let _ = fs::remove_dir_all(&dir);
         fs::create_dir_all(&dir).unwrap();
-        let image_paths = write_images(&[png.to_string()], &dir);
+        let path = dir.join("01.png");
+        fs::write(&path, parse_data_url(png).unwrap().1).unwrap();
+        let image_paths = vec![Some(path)];
         write_formats("<p>hi</p>", "hi", &[png.to_string()], &image_paths, &[]).unwrap();
 
         unsafe {

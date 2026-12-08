@@ -1,32 +1,35 @@
 mod attachments;
+mod autoadd;
 mod clipboard;
 mod deliver;
 mod hud;
 mod panel;
-mod autoadd;
 mod settings;
 
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
-use windows::core::{w, HSTRING, IUnknown, PCWSTR, PWSTR};
 use windows::Win32::System::Com::{
-    CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
-    COINIT_APARTMENTTHREADED,
+    CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
+    CoTaskMemFree, CoUninitialize,
 };
 use windows::Win32::UI::Controls::Dialogs::{
-    GetOpenFileNameW, GetSaveFileNameW, OPENFILENAMEW, OFN_EXPLORER, OFN_FILEMUSTEXIST,
-    OFN_HIDEREADONLY, OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST,
+    GetOpenFileNameW, GetSaveFileNameW, OFN_EXPLORER, OFN_FILEMUSTEXIST, OFN_HIDEREADONLY,
+    OFN_OVERWRITEPROMPT, OFN_PATHMUSTEXIST, OPENFILENAMEW,
 };
 use windows::Win32::UI::Shell::{
-    FileOpenDialog, IFileOpenDialog, ShellExecuteW, FOS_PICKFOLDERS, SIGDN_FILESYSPATH,
+    FOS_PICKFOLDERS, FileOpenDialog, IFileOpenDialog, SIGDN_FILESYSPATH, ShellExecuteW,
 };
-use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+use windows::Win32::UI::WindowsAndMessaging::{
+    HWND_NOTOPMOST, HWND_TOPMOST, SW_SHOWNORMAL, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
+    SetForegroundWindow, SetWindowPos,
+};
+use windows::core::{HSTRING, IUnknown, PCWSTR, PWSTR, w};
 
 #[derive(Serialize)]
 struct OpenedNote {
@@ -75,7 +78,11 @@ fn pick_path(save: bool, initial: &str) -> Option<PathBuf> {
 
 fn note_file_name(name: &str) -> String {
     let name = name.trim();
-    let name = if name.is_empty() { "无标题便笺" } else { name };
+    let name = if name.is_empty() {
+        "无标题便笺"
+    } else {
+        name
+    };
     if name.to_ascii_lowercase().ends_with(".html") {
         name.to_string()
     } else {
@@ -202,7 +209,7 @@ fn copy_selection(
     preview: Option<String>,
     images: Vec<String>,
     files: Vec<clipboard::ClipFile>,
-) -> Result<(), String> {
+) -> Result<bool, String> {
     deliver::remember(
         &app,
         deliver::Payload {
@@ -235,7 +242,8 @@ fn open_attachment(app: tauri::AppHandle, file: String, name: String) -> Result<
 
     let target = HSTRING::from(target.as_os_str());
     // ShellExecuteW 的返回值大于 32 才算打开成功
-    if unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) }.0 as usize > 32
+    if unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) }.0 as usize
+        > 32
     {
         Ok(())
     } else {
@@ -302,6 +310,37 @@ fn exit_app(app: &tauri::AppHandle) {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     exit_app(&app);
+}
+
+// 托盘菜单关掉后系统会拒绝 SetForegroundWindow，被挡住的窗口不会自己跑到前面；
+// 先短暂置顶把窗口压到最前，再交回普通层级
+#[tauri::command]
+fn focus_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    let _ = window.unminimize();
+    let _ = window.show();
+    let hwnd = window.hwnd().map_err(|error| error.to_string())?;
+    unsafe {
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_TOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+        );
+        let _ = SetWindowPos(
+            hwnd,
+            Some(HWND_NOTOPMOST),
+            0,
+            0,
+            0,
+            0,
+            SWP_NOMOVE | SWP_NOSIZE,
+        );
+        let _ = SetForegroundWindow(hwnd);
+    }
+    Ok(())
 }
 
 // 托盘“退出”的待处理窗口队列，主窗口放最后
@@ -512,8 +551,14 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
 pub fn run() {
     tauri::Builder::default()
         // 第二个实例只把已有的便笺叫到前面；否则快捷键和剪贴板会分属不同进程
-        .plugin(tauri_plugin_single_instance::init(|app, _, _| show_main(app)))
+        .plugin(tauri_plugin_single_instance::init(|app, _, _| {
+            show_main(app)
+        }))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        // 便笺里的图片存成 attachment://<内容键>，显示时由这里从附件缓存读出
+        .register_uri_scheme_protocol("attachment", |ctx, request| {
+            attachments::protocol(ctx.app_handle(), &request)
+        })
         .manage(deliver::Stash::default())
         .setup(|app| {
             app.manage(attachments::Store::load(app.handle()));
@@ -552,6 +597,7 @@ pub fn run() {
             cleanup_attachments,
             quit_app,
             quit_window_done,
+            focus_window,
             hide_main,
             new_window,
             app_version,
