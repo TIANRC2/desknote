@@ -6,10 +6,13 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
+use tauri::http::{Request, Response, StatusCode, header};
 use tauri::{AppHandle, Manager};
 
 const FILES_DIR: &str = "files";
 const INDEX_FILE: &str = "attachments.json";
+// 便笺里的图片引用：attachment://<内容键>，显示时换成自定义协议地址
+pub const REF_PREFIX: &str = "attachment://";
 
 // 便笺路径 -> 这篇便笺里每个附件的引用次数；全局引用数由所有便笺相加得到
 #[derive(Default, Serialize, Deserialize)]
@@ -104,6 +107,67 @@ pub fn current_dir(app: &AppHandle) -> String {
         .unwrap()
         .to_string_lossy()
         .into_owned()
+}
+
+pub fn reference(key: &str) -> String {
+    format!("{REF_PREFIX}{key}")
+}
+
+pub fn key_from_reference(src: &str) -> Option<&str> {
+    let key = src.strip_prefix(REF_PREFIX)?;
+    valid_key(key).then_some(key)
+}
+
+// 自定义协议：读取缓存里的附件；只按内容键取，不能越出缓存目录
+pub fn protocol(app: &AppHandle, request: &Request<Vec<u8>>) -> Response<Vec<u8>> {
+    let key = request.uri().path().trim_start_matches('/');
+    let bytes = app
+        .try_state::<Store>()
+        .and_then(|_| resolve(app, key))
+        .and_then(|path| fs::read(path).ok());
+    match bytes {
+        Some(bytes) => Response::builder()
+            .header(header::CONTENT_TYPE, image_mime(&bytes))
+            .header(header::ACCESS_CONTROL_ALLOW_ORIGIN, "*")
+            .body(bytes)
+            .expect("valid response"),
+        None => Response::builder()
+            .status(StatusCode::NOT_FOUND)
+            .body(Vec::new())
+            .expect("valid response"),
+    }
+}
+
+// shortcut: 只按文件头识别常见图片，少见的矢量/HEIF 可能识别不出；遇到时再在引用里带 MIME
+pub fn image_mime(bytes: &[u8]) -> &'static str {
+    if bytes.starts_with(b"\x89PNG") {
+        "image/png"
+    } else if bytes.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        "image/jpeg"
+    } else if bytes.starts_with(b"GIF8") {
+        "image/gif"
+    } else if bytes.starts_with(b"RIFF") && tag(bytes, 8, b"WEBP") {
+        "image/webp"
+    } else if bytes.starts_with(b"BM") {
+        "image/bmp"
+    } else if tag(bytes, 4, b"ftyp") && (tag(bytes, 8, b"avif") || tag(bytes, 8, b"avis")) {
+        "image/avif"
+    } else if looks_like_svg(bytes) {
+        "image/svg+xml"
+    } else {
+        "application/octet-stream"
+    }
+}
+
+fn tag(bytes: &[u8], at: usize, value: &[u8]) -> bool {
+    bytes.get(at..at + value.len()) == Some(value)
+}
+
+fn looks_like_svg(bytes: &[u8]) -> bool {
+    let head = &bytes[..bytes.len().min(1024)];
+    let text = String::from_utf8_lossy(head);
+    let text = text.trim_start_matches('\u{feff}').trim_start();
+    text.starts_with("<svg") || (text.starts_with("<?xml") && text.contains("<svg"))
 }
 
 pub fn import(app: &AppHandle, data: &str) -> Result<String, String> {
@@ -412,20 +476,24 @@ fn note_gone(key: &str) -> bool {
 
 fn count_refs(html: &str) -> BTreeMap<String, u32> {
     let mut refs = BTreeMap::new();
+    count_mark(html, "data-file=\"", &mut refs);
+    count_mark(html, REF_PREFIX, &mut refs);
+    refs
+}
+
+fn count_mark(html: &str, mark: &str, refs: &mut BTreeMap<String, u32>) {
     let mut rest = html;
-    const MARK: &str = "data-file=\"";
-    while let Some(start) = rest.find(MARK) {
-        rest = &rest[start + MARK.len()..];
-        let Some(end) = rest.find('"') else {
-            break;
-        };
+    while let Some(start) = rest.find(mark) {
+        rest = &rest[start + mark.len()..];
+        let end = rest
+            .find(|c: char| c == '"' || c == '?' || c == ' ')
+            .unwrap_or(rest.len());
         let key = &rest[..end];
         if valid_key(key) {
             *refs.entry(key.to_string()).or_insert(0) += 1;
         }
-        rest = &rest[end + 1..];
+        rest = &rest[end..];
     }
-    refs
 }
 
 #[cfg(test)]
@@ -476,6 +544,33 @@ mod tests {
             "0123456789abcdef"
         );
         assert_eq!(count_refs(&html).get("0123456789abcdef"), Some(&2));
+    }
+
+    #[test]
+    fn refs_count_attachment_images() {
+        let key = "0123456789abcdef";
+        let html = format!(
+            r#"<img src="attachment://{key}"><img src="attachment://{key}"><span data-file="{key}">a</span>"#
+        );
+        assert_eq!(count_refs(&html).get(key), Some(&3));
+    }
+
+    #[test]
+    fn attachment_reference_round_trips() {
+        let key = "0123456789abcdef";
+        assert_eq!(key_from_reference(&reference(key)), Some(key));
+        assert_eq!(key_from_reference("attachment://../x"), None);
+        assert_eq!(key_from_reference("data:image/png;base64,AA"), None);
+    }
+
+    #[test]
+    fn image_mime_recognizes_common_headers() {
+        assert_eq!(image_mime(b"\x89PNG\r\n"), "image/png");
+        assert_eq!(image_mime(&[0xFF, 0xD8, 0xFF, 0xE0]), "image/jpeg");
+        assert_eq!(image_mime(b"GIF89a"), "image/gif");
+        assert_eq!(image_mime(b"RIFF0000WEBP"), "image/webp");
+        assert_eq!(image_mime(b"<?xml version=\"1.0\"?><svg>"), "image/svg+xml");
+        assert_eq!(image_mime(b"hello"), "application/octet-stream");
     }
 
     #[test]

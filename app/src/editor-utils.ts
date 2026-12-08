@@ -1,5 +1,6 @@
 import type { Editor } from '@tiptap/core'
 import { selectedImagePositions } from './extensions'
+import { attachmentKey } from './image'
 
 export type SelectionInfo = {
   text: boolean
@@ -14,6 +15,10 @@ export function attachmentRefs(editor: Editor): string[] {
   editor.state.doc.descendants(node => {
     if (node.type.name === 'file' && typeof node.attrs.file === 'string' && node.attrs.file) {
       refs.push(node.attrs.file)
+    }
+    if (node.type.name === 'image' && typeof node.attrs.src === 'string') {
+      const key = attachmentKey(node.attrs.src)
+      if (key) refs.push(key)
     }
   })
   return refs

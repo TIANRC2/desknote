@@ -1,7 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
 use std::hash::{Hash, Hasher};
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use base64::Engine;
@@ -13,6 +13,7 @@ use windows::Win32::System::DataExchange::{
 };
 use windows::Win32::System::Memory::{GlobalLock, GlobalSize, GlobalUnlock};
 
+use crate::attachments;
 use crate::clipboard;
 
 const CF_DIB: u32 = 8;
@@ -101,20 +102,29 @@ pub fn poll(app: &AppHandle) {
                 }
                 return;
             }
+            // Win+V 里选中的是“粘贴”，不是新复制；内容不该再进便笺
+            if history {
+                return;
+            }
             if duplicate(&label, hash) {
                 return;
             }
             let Some(png) = encode_png(width, height, &rgb) else {
                 return;
             };
-            (
-                "image",
-                format!(
-                    "data:image/png;base64,{}",
-                    base64::engine::general_purpose::STANDARD.encode(png)
-                ),
-                hash,
-            )
+            let data = format!(
+                "data:image/png;base64,{}",
+                base64::engine::general_purpose::STANDARD.encode(png)
+            );
+            // 截图同样进附件缓存，便笺里只留内容键
+            let stored = match attachments::import(app, &data) {
+                Ok(key) => attachments::reference(&key),
+                Err(error) => {
+                    log::error!("自动添加图片保存失败: {error}");
+                    return;
+                }
+            };
+            ("image", stored, hash)
         }
         Content::Text(text) => {
             // 在便笺窗口里复制的文字不自动添加；截图（图片）不受影响
@@ -136,6 +146,10 @@ pub fn poll(app: &AppHandle) {
                 } else {
                     put_back(record, sequence);
                 }
+                return;
+            }
+            // Win+V 里选中的是“粘贴”，不是新复制；内容不该再进便笺
+            if history {
                 return;
             }
             if duplicate(&label, hash) {
@@ -587,10 +601,7 @@ mod tests {
 
     #[test]
     fn text_fingerprint_normalizes_line_endings() {
-        assert_eq!(
-            text_fingerprint("a\r\nb\rc"),
-            text_fingerprint("a\nb\nc")
-        );
+        assert_eq!(text_fingerprint("a\r\nb\rc"), text_fingerprint("a\nb\nc"));
     }
 
     #[test]
