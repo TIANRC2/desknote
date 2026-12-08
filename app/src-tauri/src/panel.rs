@@ -1,17 +1,17 @@
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
 
 use tauri::{
-    utils::config::WindowEffectsConfig, utils::WindowEffect, AppHandle, Emitter, Manager,
-    PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    utils::WindowEffect, utils::config::WindowEffectsConfig,
 };
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, POINT, RECT, WPARAM};
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::UI::Input::KeyboardAndMouse::{GetAsyncKeyState, VK_LBUTTON, VK_RBUTTON};
 use windows::Win32::UI::Shell::{DefSubclassProc, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
-    GetCursorPos, GetForegroundWindow, GetGUIThreadInfo, GetWindowLongPtrW, GetWindowRect,
-    GetWindowThreadProcessId, SetWindowLongPtrW, GUITHREADINFO, GWL_EXSTYLE, MA_NOACTIVATE,
+    GUITHREADINFO, GWL_EXSTYLE, GetCursorPos, GetForegroundWindow, GetGUIThreadInfo,
+    GetWindowLongPtrW, GetWindowRect, GetWindowThreadProcessId, MA_NOACTIVATE, SetWindowLongPtrW,
     WM_MOUSEACTIVATE, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
 };
 
@@ -32,6 +32,8 @@ static ANCHOR_PID: AtomicU32 = AtomicU32::new(0);
 
 pub fn create(app: &AppHandle) {
     let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
+        // 与 tauri.conf.json 保持一致；同一 profile 下参数不同的窗口 WebView2 会拒绝创建
+        .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update")
         .title("剪贴板")
         .inner_size(240.0, 360.0)
         .decorations(false)
@@ -157,11 +159,7 @@ pub fn poll_dismiss(app: &AppHandle) {
 
     let anchor = ANCHOR_PID.load(Ordering::Relaxed);
     let foreground = crate::deliver::foreground_pid();
-    if anchor != 0
-        && foreground != 0
-        && foreground != std::process::id()
-        && foreground != anchor
-    {
+    if anchor != 0 && foreground != 0 && foreground != std::process::id() && foreground != anchor {
         hide(app);
         return;
     }
@@ -187,10 +185,7 @@ pub fn poll_dismiss(app: &AppHandle) {
 }
 
 fn outside(rect: RECT, point: POINT) -> bool {
-    point.x < rect.left
-        || point.x >= rect.right
-        || point.y < rect.top
-        || point.y >= rect.bottom
+    point.x < rect.left || point.x >= rect.right || point.y < rect.top || point.y >= rect.bottom
 }
 
 pub fn take_target() -> Option<(isize, u32)> {
