@@ -33,7 +33,7 @@ static ANCHOR_PID: AtomicU32 = AtomicU32::new(0);
 pub fn create(app: &AppHandle) {
     let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         .title("剪贴板")
-        .inner_size(320.0, 360.0)
+        .inner_size(240.0, 360.0)
         .decorations(false)
         .transparent(true)
         .background_color(tauri::window::Color(0, 0, 0, 0))
@@ -47,7 +47,7 @@ pub fn create(app: &AppHandle) {
         // 创建时就是不可激活窗口；事后补 WS_EX_NOACTIVATE 不会重新注册激活行为
         .focusable(false)
         .resizable(true)
-        .min_inner_size(320.0, 360.0)
+        .min_inner_size(240.0, 360.0)
         .shadow(true)
         .visible(false)
         .build();
@@ -318,18 +318,18 @@ mod tests {
     fn caret_panel_flips_and_clamps() {
         // 光标下方放得下：贴着光标往下弹
         assert_eq!(
-            anchored(POINT { x: 100, y: 100 }, 320, 360, 0, 0, 1920, 1080),
+            anchored(POINT { x: 100, y: 100 }, 240, 360, 0, 0, 1920, 1080),
             (100, 108)
         );
         // 下方放不下：翻到光标上方
         assert_eq!(
-            anchored(POINT { x: 100, y: 900 }, 320, 360, 0, 0, 1920, 1080),
+            anchored(POINT { x: 100, y: 900 }, 240, 360, 0, 0, 1920, 1080),
             (100, 532)
         );
         // 右侧放不下：往左夹回工作区
         assert_eq!(
-            anchored(POINT { x: 1900, y: 100 }, 320, 360, 0, 0, 1920, 1080),
-            (1600, 108)
+            anchored(POINT { x: 1900, y: 100 }, 240, 360, 0, 0, 1920, 1080),
+            (1680, 108)
         );
         // 左上角越界：夹到工作区原点
         assert_eq!(

@@ -13,7 +13,7 @@ use std::sync::Mutex;
 use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::Manager;
+use tauri::{Emitter, Manager};
 use windows::core::{w, HSTRING, IUnknown, PCWSTR, PWSTR};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, CLSCTX_INPROC_SERVER,
@@ -199,6 +199,7 @@ fn copy_selection(
     app: tauri::AppHandle,
     html: String,
     text: String,
+    preview: Option<String>,
     images: Vec<String>,
     files: Vec<clipboard::ClipFile>,
 ) -> Result<(), String> {
@@ -207,6 +208,7 @@ fn copy_selection(
         deliver::Payload {
             html: html.clone(),
             text: text.clone(),
+            preview: preview.unwrap_or_else(|| text.clone()),
             images: images.clone(),
             files: files.clone(),
             ..Default::default()
@@ -300,6 +302,58 @@ fn exit_app(app: &tauri::AppHandle) {
 #[tauri::command]
 fn quit_app(app: tauri::AppHandle) {
     exit_app(&app);
+}
+
+// 托盘“退出”的待处理窗口队列，主窗口放最后
+static QUIT_QUEUE: Mutex<Vec<String>> = Mutex::new(Vec::new());
+
+// 问队列里的下一个窗口；都处理完才真正退出
+// shortcut: 前端不响应（WebView 卡死）时退出流程会停住，需要时再加超时
+fn quit_next(app: &tauri::AppHandle) {
+    let next = QUIT_QUEUE.lock().unwrap().first().cloned();
+    match next {
+        Some(label) => {
+            if let Err(error) = app.emit_to(label.as_str(), "desknote-quit-window", ()) {
+                log::error!("退出流程通知窗口 {label} 失败: {error}");
+                QUIT_QUEUE.lock().unwrap().remove(0);
+                quit_next(app);
+            }
+        }
+        None => exit_app(app),
+    }
+}
+
+fn start_quit(app: &tauri::AppHandle) {
+    let mut queue = QUIT_QUEUE.lock().unwrap();
+    if !queue.is_empty() {
+        return; // 退出流程已在进行中（可能正等着用户处理弹窗）
+    }
+    let mut labels: Vec<String> = app
+        .webview_windows()
+        .keys()
+        .filter(|label| label.as_str() == "main" || label.starts_with("note-"))
+        .cloned()
+        .collect();
+    labels.sort_by_key(|label| label == "main");
+    *queue = labels;
+    drop(queue);
+    quit_next(app);
+}
+
+// 前端窗口处理完未保存检查后回报：proceed=false 表示用户取消，停止退出
+#[tauri::command]
+fn quit_window_done(app: tauri::AppHandle, proceed: bool) {
+    let mut queue = QUIT_QUEUE.lock().unwrap();
+    if queue.is_empty() {
+        return; // 不在退出流程中，或已取消
+    }
+    if !proceed {
+        queue.clear();
+        return;
+    }
+    queue.remove(0);
+    drop(queue);
+    quit_next(&app);
 }
 
 // 从上一个窗口右下错开一点；右下放不下就回到工作区左上角重新叠
@@ -432,7 +486,8 @@ fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
-            "quit" => exit_app(app),
+            // 逐个窗口走关闭流程，先检查未保存内容
+            "quit" => start_quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, event| {
@@ -496,6 +551,7 @@ pub fn run() {
             set_cache_dir,
             cleanup_attachments,
             quit_app,
+            quit_window_done,
             hide_main,
             new_window,
             app_version,

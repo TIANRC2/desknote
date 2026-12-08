@@ -87,6 +87,8 @@ function Notepad() {
   const findInputRef = useRef<HTMLInputElement>(null)
   // 和编辑器内容比对来判断是否有未保存修改：编辑器就绪时也会触发一次 onChange
   const savedHtmlRef = useRef('')
+  // 处在托盘“退出”的逐个窗口流程中：确认后交给 Rust 继续，而不是按关闭设置隐藏
+  const quitFlowRef = useRef(false)
   const [dirty, setDirty] = useState(false)
   // 收纳前的窗口尺寸和最大化状态，展开时还原
   const expandedSizeRef = useRef<PhysicalSize | null>(null)
@@ -228,7 +230,15 @@ function Notepad() {
 
   const finishClose = useCallback(async () => {
     const current = getCurrentWebviewWindow()
+    const quitting = quitFlowRef.current
+    quitFlowRef.current = false
     try {
+      // 退出流程：汇报本窗口处理完，由 Rust 接着问下一个窗口或退出
+      if (quitting) {
+        await invoke('quit_window_done', { proceed: true })
+        if (current.label !== 'main') await current.destroy()
+        return
+      }
       // 新开的窗口直接关掉；主窗口才按设置隐藏或退出
       if (current.label !== 'main') {
         await current.destroy()
@@ -256,6 +266,41 @@ function Notepad() {
       })
     return () => stop?.()
   }, [finishClose])
+
+  // 退出流程逐个询问窗口：有未保存内容先弹窗，窗口在后台隐藏时先亮出来
+  // 必须指定 target，否则所有窗口都会收到这个定向事件
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen(
+      'desknote-quit-window',
+      () => {
+        quitFlowRef.current = true
+        const editor = editorRef.current
+        if (editor && editor.getHTML() !== savedHtmlRef.current) {
+          const win = getCurrentWebviewWindow()
+          void win.unminimize()
+          void win.show()
+          void win.setFocus()
+          setClosePrompt(true)
+        } else {
+          void finishClose()
+        }
+      },
+      { target: getCurrentWebviewWindow().label },
+    ).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [finishClose])
+
+  const cancelClose = () => {
+    if (quitFlowRef.current) {
+      quitFlowRef.current = false
+      void invoke('quit_window_done', { proceed: false })
+    }
+    setClosePrompt(false)
+  }
 
   const saveAndClose = async () => {
     if (!(await saveFile())) return
@@ -869,7 +914,7 @@ function Notepad() {
       <Modal
         open={closePrompt}
         onOpenChange={open => {
-          if (!open) setClosePrompt(false)
+          if (!open) cancelClose()
         }}
         title="内容尚未保存"
         size="md"
@@ -877,7 +922,7 @@ function Notepad() {
         dismissible={false}
         footer={
           <>
-            <Button variant="glass" onClick={() => setClosePrompt(false)}>
+            <Button variant="glass" onClick={cancelClose}>
               取消
             </Button>
             <Button variant="glass" destructive onClick={discardAndClose}>

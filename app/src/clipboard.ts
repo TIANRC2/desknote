@@ -8,6 +8,7 @@ export type ClipboardFile = { name: string; file: string }
 export type ClipboardPayload = {
   html: string
   text: string
+  preview: string
   images: string[]
   files: ClipboardFile[]
 }
@@ -26,6 +27,15 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
   const images: string[] = []
   const files: ClipboardFile[] = []
 
+  let imageNumber = 0
+  const preview: string[] = []
+  // 标签前后留一个空格，拼成 "xxxxx 图片1 xxxxx 123.txt xxx" 这样的预览
+  const addLabel = (label: string) => {
+    if (preview.length && !/\s$/.test(preview[preview.length - 1])) preview.push(' ')
+    preview.push(label)
+    preview.push(' ')
+  }
+
   // 选区外的图片按文档顺序补在文字前后；选区内的图片已经跟着切片走了
   const appendImage = (pos: number) => {
     const node = editor.state.doc.nodeAt(pos)
@@ -33,6 +43,7 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
     holder.appendChild(serializer.serializeNode(node))
     if (typeof node.attrs.src === 'string' && node.attrs.src.startsWith('data:image/')) {
       images.push(node.attrs.src)
+      addLabel(`图片${++imageNumber}`)
     }
   }
   for (const pos of custom) if (empty || pos < from) appendImage(pos)
@@ -41,15 +52,25 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
   if (!empty) {
     const slice = editor.state.doc.cut(from, to)
     holder.appendChild(serializer.serializeFragment(slice.content))
-    slice.content.descendants(node => {
-      const src = node.attrs.src
-      if (node.type.name === 'image' && typeof src === 'string' && src.startsWith('data:image/')) {
-        images.push(src)
+    // 按文档顺序把纯文本切成段，图片/文件名落在它原来的位置
+    const walker = document.createTreeWalker(holder, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT)
+    let node: Node | null = walker.nextNode()
+    while (node) {
+      if (node.nodeType === Node.TEXT_NODE) {
+        // 文件名的文字已经由外层 .note-file 的 addLabel 记过，别再记一遍
+        if (!node.parentElement?.closest('.note-file')) preview.push(node.textContent ?? '')
+      } else if (node instanceof HTMLImageElement) {
+        const src = node.getAttribute('src')
+        if (src?.startsWith('data:image/')) images.push(src)
+        addLabel(`图片${++imageNumber}`)
+      } else if (node instanceof HTMLElement && node.classList.contains('note-file')) {
+        const name = node.textContent?.trim() || '文件'
+        const file = node.getAttribute('data-file')
+        if (file) files.push({ name, file })
+        addLabel(name)
       }
-      if (node.type.name === 'file' && typeof node.attrs.file === 'string' && node.attrs.file) {
-        files.push({ name: String(node.attrs.name || '文件'), file: node.attrs.file })
-      }
-    })
+      node = walker.nextNode()
+    }
     // 段落之间的换行由 blockSeparator 补，段内 <br>（hardBreak）要自己补，否则纯文本粘出去会连成一行
     text = editor.state.doc.textBetween(
       from,
@@ -62,7 +83,7 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
   for (const pos of custom) if (!empty && pos > to) appendImage(pos)
 
   if (!holder.childNodes.length) return null
-  return { html: holder.innerHTML, text, images, files }
+  return { html: holder.innerHTML, text, preview: preview.join('').trim() || text, images, files }
 }
 
 // 复制单张图片：走和“选中图片复制”同一条路，桌面程序拿到的是临时文件 + HTML
@@ -71,6 +92,7 @@ export async function copyImage(src: string): Promise<void> {
     await invoke('copy_selection', {
       html: `<img src="${src}" alt="">`,
       text: '',
+      preview: '图片1',
       images: [src],
       files: [],
     })

@@ -1110,28 +1110,6 @@ input {
   cursor: default;
 }
 
-.clip-thumb {
-  flex: none;
-  width: 46px;
-  height: 46px;
-  border-radius: 8px;
-  object-fit: cover;
-  background: rgba(255, 255, 255, 0.45);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.5);
-}
-
-.clip-type {
-  flex: none;
-  display: grid;
-  place-items: center;
-  width: 46px;
-  height: 46px;
-  border-radius: 8px;
-  background: rgba(255, 255, 255, 0.4);
-  color: rgba(0, 0, 0, 0.42);
-  box-shadow: inset 0 0 0 0.5px rgba(255, 255, 255, 0.5);
-}
-
 .clip-copy {
   min-width: 0;
   display: flex;

@@ -16,15 +16,6 @@ type StashItem = {
   at: number
 }
 
-function countLabel(item: StashItem) {
-  return [
-    item.images ? `${item.images} 张图片` : '',
-    item.files ? `${item.files} 个文件` : '',
-  ]
-    .filter(Boolean)
-    .join(' · ')
-}
-
 const RESIZE_ZONES = [
   { dir: 'North', area: 'n' },
   { dir: 'South', area: 's' },
@@ -199,7 +190,6 @@ export function ClipboardWindow() {
         {items.length ? (
           <div className="clip-list">
             {items.map(item => {
-              const label = countLabel(item)
               return (
                 <button
                   key={item.id}
@@ -209,18 +199,9 @@ export function ClipboardWindow() {
                   title={item.text || undefined}
                   onClick={() => void paste(item.id)}
                 >
-                  {item.thumb ? (
-                    <img className="clip-thumb" src={item.thumb} alt="" draggable={false} />
-                  ) : (
-                    <span className="clip-type" aria-hidden="true">
-                      <NoteIcon />
-                    </span>
-                  )}
                   <span className="clip-copy">
-                    <span className="clip-text">{item.text || label}</span>
-                    <span className="clip-meta">
-                      {item.text && label ? `${label} · ${ago(item.at)}` : ago(item.at)}
-                    </span>
+                    <span className="clip-text">{item.text || '图片'}</span>
+                    <span className="clip-meta">{ago(item.at)}</span>
                   </span>
                 </button>
               )

@@ -47,6 +47,7 @@ static DESIRED: Mutex<Option<(String, String, String, String)>> = Mutex::new(Non
 pub struct Payload {
     pub html: String,
     pub text: String,
+    pub preview: String,
     pub images: Vec<String>,
     pub files: Vec<ClipFile>,
     pub id: u64,
@@ -96,7 +97,7 @@ pub fn list(app: &AppHandle) -> Vec<StashItem> {
         .iter()
         .map(|payload| StashItem {
             id: payload.id,
-            text: preview(&payload.text, 160),
+            text: preview(&payload.preview, 160),
             images: payload.images.len(),
             files: payload.files.len(),
             thumb: payload.images.first().cloned(),
