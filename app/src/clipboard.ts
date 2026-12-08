@@ -37,10 +37,13 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
   }
 
   // 选区外的图片按文档顺序补在文字前后；选区内的图片已经跟着切片走了
+  const manual = new Set<Node>()
   const appendImage = (pos: number) => {
     const node = editor.state.doc.nodeAt(pos)
     if (node?.type.name !== 'image') return
-    holder.appendChild(serializer.serializeNode(node))
+    const element = serializer.serializeNode(node)
+    holder.appendChild(element)
+    manual.add(element)
     if (typeof node.attrs.src === 'string' && node.attrs.src.startsWith('data:image/')) {
       images.push(node.attrs.src)
       addLabel(`图片${++imageNumber}`)
@@ -60,9 +63,12 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
         // 文件名的文字已经由外层 .note-file 的 addLabel 记过，别再记一遍
         if (!node.parentElement?.closest('.note-file')) preview.push(node.textContent ?? '')
       } else if (node instanceof HTMLImageElement) {
-        const src = node.getAttribute('src')
-        if (src?.startsWith('data:image/')) images.push(src)
-        addLabel(`图片${++imageNumber}`)
+        // 前面手动补进去的图已经记过一次，不要再算一遍
+        if (!manual.has(node)) {
+          const src = node.getAttribute('src')
+          if (src?.startsWith('data:image/')) images.push(src)
+          addLabel(`图片${++imageNumber}`)
+        }
       } else if (node instanceof HTMLElement && node.classList.contains('note-file')) {
         const name = node.textContent?.trim() || '文件'
         const file = node.getAttribute('data-file')
