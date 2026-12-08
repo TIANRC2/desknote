@@ -1,6 +1,6 @@
 [package]
 name = "desknote"
-version = "0.4.11"
+version = "0.4.12"
 description = "Desknote"
 authors = ["desknote"]
 license = ""
