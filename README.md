@@ -10,7 +10,7 @@
 [![平台](https://img.shields.io/badge/platform-Windows-0078D6.svg)](#运行要求)
 [![技术栈](https://img.shields.io/badge/stack-Tauri%202%20%7C%20React%2019%20%7C%20Rust-888.svg)](#项目结构)
 
-![便笺里混排的文字、截图和附件](docs/screenshots/editor.png)
+<img title="" src="docs/screenshots/editor.png" alt="便笺里混排的文字、截图和附件" data-align="center" width="466">
 
 ## 为什么需要它
 
@@ -46,8 +46,6 @@ Desknote 最初就是为这个重复劳动做的：先在一篇便笺里按问�
 3. 在便笺里按问题复核、排序和补充标注；自动添加的内容被粘贴使用后会自动从便笺移除。
 4. 框选要发送的内容按 `Ctrl+C`，一次复制文字、图片和附件；按全局粘贴快捷键可投给当前窗口，或打开剪贴栏选择最近 5 条。
 5. 按 `Ctrl+S` 保存为本地 HTML 便笺；关闭窗口时可选择后台运行或退出。
-
-![便笺里按问题整理文字、截图和附件](docs/screenshots/editor.png)
 
 ## 核心功能
 
@@ -93,17 +91,13 @@ Desknote 最初就是为这个重复劳动做的：先在一篇便笺里按问�
 
 全局粘贴快捷键则直接投递最近一次复制：先把图片和附件作为文件列表投进去，再投递文字。目标窗口失效、焦点切走或不是桌面版时，会退化为写入系统剪贴板，由用户自行粘贴。
 
-![最近 5 条剪贴板历史](docs/screenshots/clipboard.png)
+                                                            <img title="" src="docs/screenshots/clipboard.png" alt="最近 5 条剪贴板历史" width="158" data-align="center">
 
 ### 图片辅助功能
 
 图片查看器支持滚轮缩放、拖动平移和左右方向键切换；标注模式提供画笔、橡皮擦、矩形、椭圆、箭头和文字。
 
-![图片大图与手写标注界面](docs/screenshots/annotate.png)
-
-
-
-
+<img title="" src="docs/screenshots/annotate.png" alt="图片大图与手写标注界面" width="509" data-align="center">
 
 ### 6. 保存与常驻
 
