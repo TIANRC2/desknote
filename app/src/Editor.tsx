@@ -28,8 +28,9 @@ import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { attachmentRef, fileToDataUrl, imageSrc, isImageFile } from './image'
-import { copyImage, copySelection, cutSelection, isTauri } from './clipboard'
+import { consumePendingCut, copyImage, copySelection, cutSelection, isTauri } from './clipboard'
 import { listen } from '@tauri-apps/api/event'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 
 type Props = {
   zoom: number
@@ -191,6 +192,10 @@ export function Editor({
         handlePaste(_view, event) {
           const data = event.clipboardData
           if (!data) return false
+          // 便笺里的粘贴（Ctrl+V 或右键菜单）都通知后端消费对应的自动添加条目
+          if (isTauri()) {
+            void invoke('note_pasted', { text: data.getData('text/plain') }).catch(() => {})
+          }
           const files = Array.from(data.files)
           if (!files.length) {
             for (const item of Array.from(data.items)) {
@@ -283,6 +288,23 @@ export function Editor({
       const ed = editorRef.current
       if (ed) void copySelection(ed).catch(error => console.error('copy failed', error))
     }).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [])
+
+  // 复制出去的内容在别的应用里粘贴了：删掉便笺里的原文
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen(
+      'desknote-cut',
+      () => {
+        const ed = editorRef.current
+        if (ed) consumePendingCut(ed)
+      },
+      { target: getCurrentWebviewWindow().label },
+    ).then(unlisten => {
       stop = unlisten
     })
     return () => stop?.()

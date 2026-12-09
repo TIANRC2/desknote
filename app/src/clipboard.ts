@@ -7,7 +7,9 @@ import {
   selectedImagePositions,
   selectedTextRanges,
 } from './extensions'
+import type { DeletionPlan } from './extensions'
 import { isImageSource } from './image'
+import { loadDeleteOnPaste } from './settings'
 
 export type ClipboardFile = { name: string; file: string }
 
@@ -21,6 +23,15 @@ export type ClipboardPayload = {
 
 export function isTauri() {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
+}
+
+// 最近一次复制出去的选区；对方粘贴后按它删原文
+let pendingCut: DeletionPlan | null = null
+
+export function consumePendingCut(editor: Editor) {
+  const plan = pendingCut
+  pendingCut = null
+  if (plan) deleteCaptured(editor, plan)
 }
 
 export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
@@ -123,6 +134,7 @@ export async function copyImage(src: string): Promise<void> {
       preview: '图片1',
       images: [src],
       files: [],
+      deleteOnPaste: false,
     })
     return
   }
@@ -135,7 +147,7 @@ export async function copyImage(src: string): Promise<void> {
 export async function cutSelection(editor: Editor): Promise<void> {
   const pending = captureDeletion(editor)
   if (!pending.ranges.length) return
-  if (!(await copySelection(editor))) {
+  if (!(await copySelection(editor, true))) {
     window.alert('图片或附件没有完整写进剪贴板，内容已保留')
     return
   }
@@ -144,13 +156,22 @@ export async function cutSelection(editor: Editor): Promise<void> {
   }
 }
 
-// 返回是否完整写入了图片和附件；剪切据此决定能不能删原内容
-export async function copySelection(editor: Editor): Promise<boolean> {
+// 返回是否完整写入了图片和附件；剪切据此决定能不能删原内容。
+// cut=true 表示剪切自己已经删了，不必等对方粘贴再删
+export async function copySelection(editor: Editor, cut = false): Promise<boolean> {
   const payload = getSelectionPayload(editor)
   if (!payload) return true
 
   if (isTauri()) {
-    return await invoke<boolean>('copy_selection', payload)
+    pendingCut = null
+    const plan = !cut && loadDeleteOnPaste() ? captureDeletion(editor) : null
+    const complete = await invoke<boolean>('copy_selection', {
+      ...payload,
+      deleteOnPaste: plan !== null,
+    })
+    // 复制后便笺内容变了就不按旧位置删，deleteCaptured 会自己判断
+    pendingCut = complete && plan?.ranges.length ? plan : null
+    return complete
   }
 
   const item = new ClipboardItem({

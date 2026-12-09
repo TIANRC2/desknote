@@ -8,6 +8,7 @@ const SAVE_DIR_KEY = 'desknote.saveDir'
 const CACHE_DIR_KEY = 'desknote.cacheDir'
 const AUTO_ADD_IMAGE_KEY = 'desknote.autoAddImage'
 const AUTO_ADD_TEXT_KEY = 'desknote.autoAddText'
+const DELETE_ON_PASTE_KEY = 'desknote.deleteOnPaste'
 // 上一个版本用一个开关管两类；没有单独设置时沿用它的值
 const LEGACY_AUTO_ADD_KEY = 'desknote.autoAdd'
 
@@ -83,6 +84,16 @@ export function applyAutoAdd() {
   }).catch(error => {
     console.error('apply auto add failed', error)
   })
+}
+
+// 从便笺复制出去的内容，在其他应用粘贴后删除便笺里的原文；默认关闭
+export function loadDeleteOnPaste(): boolean {
+  return localStorage.getItem(DELETE_ON_PASTE_KEY) === 'on'
+}
+
+export function saveDeleteOnPaste(value: boolean) {
+  localStorage.setItem(DELETE_ON_PASTE_KEY, value ? 'on' : 'off')
+  persistSettings()
 }
 
 export function loadSaveDir(): string {

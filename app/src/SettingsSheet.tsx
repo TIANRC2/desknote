@@ -11,11 +11,13 @@ import {
   loadAutoAddText,
   loadCacheDir,
   loadCloseBehavior,
+  loadDeleteOnPaste,
   loadSaveDir,
   saveAutoAddImage,
   saveAutoAddText,
   saveCacheDir,
   saveCloseBehavior,
+  saveDeleteOnPaste,
   saveSaveDir,
 } from './settings'
 import type { CloseBehavior } from './settings'
@@ -58,6 +60,7 @@ export function SettingsSheet({
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
   const [autoAddImage, setAutoAddImage] = useState(loadAutoAddImage)
   const [autoAddText, setAutoAddText] = useState(loadAutoAddText)
+  const [deleteOnPaste, setDeleteOnPaste] = useState(loadDeleteOnPaste)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
   const [cacheDir, setCacheDir] = useState(loadCacheDir)
@@ -83,6 +86,7 @@ export function SettingsSheet({
     setCloseBehavior(loadCloseBehavior())
     setAutoAddImage(loadAutoAddImage())
     setAutoAddText(loadAutoAddText())
+    setDeleteOnPaste(loadDeleteOnPaste())
     setSaveDir(loadSaveDir())
     setDirError('')
 
@@ -338,7 +342,30 @@ export function SettingsSheet({
             </div>
           </div>
           <p className="settings-note">
-            在别的应用里按 Ctrl+V 粘贴，或从剪贴板历史里选中这条内容后，对应条目会自动从便笺移除。
+            按 Ctrl+V 粘贴（在便笺里或其他应用都算），或从剪贴板历史里选中这条内容后，对应条目会自动从便笺移除。
+          </p>
+        </section>
+
+        <section className="settings-group" aria-labelledby="settings-copy">
+          <h3 className="settings-group-title" id="settings-copy">
+            复制
+          </h3>
+          <div className="settings-rows">
+            <div className="settings-row">
+              <span className="settings-label">粘贴后删除原文</span>
+              <Switch
+                data-lg-no-drag
+                aria-label="粘贴后删除原文"
+                checked={deleteOnPaste}
+                onCheckedChange={next => {
+                  setDeleteOnPaste(next)
+                  saveDeleteOnPaste(next)
+                }}
+              />
+            </div>
+          </div>
+          <p className="settings-note">
+            在便笺里复制内容，到其他应用粘贴后，便笺里的原内容会自动删除。
           </p>
         </section>
 
