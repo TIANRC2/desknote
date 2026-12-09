@@ -171,7 +171,7 @@ pub fn poll(app: &AppHandle) {
     remember(id, hash, sequence, label);
 }
 
-// 在别的应用里按 Ctrl+V 后，把便笺里对应的自动添加条目删掉
+// 按 Ctrl+V 粘贴后（便笺里或其他应用都算），把便笺里对应的自动添加条目删掉
 pub fn consume_on_paste(app: &AppHandle) {
     if RECORDS.lock().unwrap().is_empty() {
         return;
@@ -213,6 +213,26 @@ pub fn consume_on_paste(app: &AppHandle) {
         records.remove(index)
     };
     consume_record(app, record, sequence);
+}
+
+// 便笺自己的粘贴事件：前端直接给出粘贴的文字，不依赖键盘钩子和剪贴板读取
+pub fn consume_on_note_paste(app: &AppHandle, text: &str) {
+    if text.trim().is_empty() {
+        return;
+    }
+    let hash = text_fingerprint(text);
+    let record = {
+        let mut records = RECORDS.lock().unwrap();
+        match records.iter().rposition(|record| record.hash == hash) {
+            Some(index) => records.remove(index),
+            None => {
+                log::info!("便笺内粘贴未匹配: len={}", text.len());
+                return;
+            }
+        }
+    };
+    log::info!("便笺内粘贴已匹配: id={}", record.id);
+    consume_record(app, record, 0);
 }
 
 fn consume_record(app: &AppHandle, record: Record, sequence: u32) {

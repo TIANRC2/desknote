@@ -7,6 +7,7 @@ use crate::attachments;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
 use windows::Win32::UI::Input::KeyboardAndMouse::{
     GetAsyncKeyState, HOT_KEY_MODIFIERS, INPUT, INPUT_0, INPUT_KEYBOARD, KEYBD_EVENT_FLAGS,
     KEYBDINPUT, KEYEVENTF_KEYUP, MOD_ALT, MOD_CONTROL, MOD_NOREPEAT, MOD_SHIFT, MOD_WIN,
@@ -43,6 +44,15 @@ static V_DOWN: AtomicBool = AtomicBool::new(false);
 // 最近一次按 Win+V 的时间；历史面板里的粘贴没有 Ctrl+V，靠它区分
 static HISTORY_AT: AtomicU64 = AtomicU64::new(0);
 static DESIRED: Mutex<Option<(String, String, String, String)>> = Mutex::new(None);
+// 从便笺复制出去的内容：对方粘贴后要删掉便笺里的原文。
+// 只保留最近一次复制，payload 用来确认粘贴的确实是这次复制的内容
+static PENDING_DELETE: Mutex<Option<PendingDelete>> = Mutex::new(None);
+
+struct PendingDelete {
+    payload: u64,
+    label: String,
+    sequence: u32,
+}
 
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Payload {
@@ -69,9 +79,10 @@ pub struct StashItem {
 #[derive(Default)]
 pub struct Stash(Mutex<Vec<Payload>>);
 
-pub fn remember(app: &AppHandle, mut payload: Payload) {
+pub fn remember(app: &AppHandle, mut payload: Payload) -> u64 {
     payload.id = NEXT_ID.fetch_add(1, Ordering::SeqCst);
     payload.at = now_ms();
+    let id = payload.id;
 
     {
         let state = app.state::<Stash>();
@@ -88,6 +99,51 @@ pub fn remember(app: &AppHandle, mut payload: Payload) {
     }
 
     let _ = app.emit("desknote-stash", ());
+    id
+}
+
+// 复制成功后登记；下一次复制总会覆盖它，关掉开关或没写全就清空
+pub fn set_pending_delete(enabled: bool, payload: u64, label: String) {
+    *PENDING_DELETE.lock().unwrap() = enabled.then(|| PendingDelete {
+        payload,
+        label,
+        sequence: crate::clipboard::written_sequence(),
+    });
+}
+
+// 在别的应用里 Ctrl+V：剪贴板还是复制时那次写入，才认为粘的是便笺里的内容
+fn consume_copied_on_paste(app: &AppHandle) {
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    let record = {
+        let mut pending = PENDING_DELETE.lock().unwrap();
+        match pending.as_ref() {
+            Some(record) if record.sequence != 0 && record.sequence == sequence => pending.take(),
+            _ => None,
+        }
+    };
+    if let Some(record) = record {
+        cut_note(app, &record);
+    }
+}
+
+// 用便笺自己的粘贴键或剪贴栏粘贴：粘贴的正好是这次复制的内容才删
+fn consume_copied(app: &AppHandle, payload: u64) {
+    let record = {
+        let mut pending = PENDING_DELETE.lock().unwrap();
+        match pending.as_ref() {
+            Some(record) if record.payload == payload => pending.take(),
+            _ => None,
+        }
+    };
+    if let Some(record) = record {
+        cut_note(app, &record);
+    }
+}
+
+fn cut_note(app: &AppHandle, record: &PendingDelete) {
+    if app.get_webview_window(&record.label).is_some() {
+        let _ = app.emit_to(record.label.as_str(), "desknote-cut", ());
+    }
 }
 
 pub fn list(app: &AppHandle) -> Vec<StashItem> {
@@ -178,6 +234,7 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
                     sleep(Duration::from_millis(140));
                 }
                 if foreground_pid() == pid && deliver(app, payload.clone(), pid) {
+                    consume_copied(app, payload.id);
                     return Ok(());
                 }
             }
@@ -252,8 +309,12 @@ pub fn listen(app: AppHandle) {
             panel::observe_foreground();
             panel::poll_dismiss(&app);
             crate::autoadd::poll(&app);
-            if PASTE_PENDING.swap(false, Ordering::SeqCst) && foreground_pid() != std::process::id()
-            {
+            if PASTE_PENDING.swap(false, Ordering::SeqCst) {
+                // 先按剪贴板序号核对，再去读剪贴板内容（读取可能触发延迟渲染、改变序号）
+                if foreground_pid() != std::process::id() {
+                    consume_copied_on_paste(&app);
+                }
+                // 自动添加的条目粘贴到哪里都算消费，粘贴回便笺自己也一样
                 crate::autoadd::consume_on_paste(&app);
             }
 
@@ -405,8 +466,23 @@ fn on_copy(app: &AppHandle) {
         hud::status(app, "在便笺里选中内容，再按复制键");
         return;
     }
-    let _ = app.emit("desknote-copy", ());
+    // 只让当前便笺复制；广播的话每个窗口都会拿自己的选区写一遍剪贴板
+    match foreground_window_label(app) {
+        Some(label) => {
+            let _ = app.emit_to(label.as_str(), "desknote-copy", ());
+        }
+        None => {
+            let _ = app.emit("desknote-copy", ());
+        }
+    }
     hud::status(app, "已复制，去目标窗口按粘贴键");
+}
+
+fn foreground_window_label(app: &AppHandle) -> Option<String> {
+    let foreground = unsafe { GetForegroundWindow() };
+    app.webview_windows()
+        .into_iter()
+        .find_map(|(label, window)| (window.hwnd().ok()? == foreground).then_some(label))
 }
 
 fn on_open(app: &AppHandle) {
@@ -436,7 +512,10 @@ fn on_paste(app: &AppHandle) {
 
     let app = app.clone();
     std::thread::spawn(move || {
-        deliver(&app, payload, target);
+        let id = payload.id;
+        if deliver(&app, payload, target) {
+            consume_copied(&app, id);
+        }
         BUSY.store(false, Ordering::SeqCst);
     });
 }

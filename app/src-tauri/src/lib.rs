@@ -204,13 +204,15 @@ fn open_note(app: tauri::AppHandle) -> Result<Option<OpenedNote>, String> {
 #[tauri::command]
 fn copy_selection(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     html: String,
     text: String,
     preview: Option<String>,
     images: Vec<String>,
     files: Vec<clipboard::ClipFile>,
+    delete_on_paste: bool,
 ) -> Result<bool, String> {
-    deliver::remember(
+    let payload = deliver::remember(
         &app,
         deliver::Payload {
             html: html.clone(),
@@ -221,7 +223,14 @@ fn copy_selection(
             ..Default::default()
         },
     );
-    clipboard::copy_selection(&app, html, text, images, files)
+    let complete = clipboard::copy_selection(&app, html, text, images, files)?;
+    // 图片或附件没写全时粘贴出去的并不完整，不能删原文
+    deliver::set_pending_delete(
+        delete_on_paste && complete,
+        payload,
+        window.label().to_string(),
+    );
+    Ok(complete)
 }
 
 // 拖入或粘贴的文件先存进应用附件缓存，便笺里只留内容键
@@ -284,6 +293,12 @@ fn pause_hotkeys(paused: bool) {
 #[tauri::command]
 fn set_auto_add(image: bool, text: bool) {
     autoadd::set_enabled(image, text);
+}
+
+// 便笺里发生粘贴（Ctrl+V 或右键菜单）：按粘贴的文字消费对应的自动添加条目
+#[tauri::command]
+fn note_pasted(app: tauri::AppHandle, text: String) {
+    autoadd::consume_on_note_paste(&app, &text);
 }
 
 #[tauri::command]
@@ -592,6 +607,7 @@ pub fn run() {
             set_hotkeys,
             pause_hotkeys,
             set_auto_add,
+            note_pasted,
             cache_dir,
             set_cache_dir,
             cleanup_attachments,
