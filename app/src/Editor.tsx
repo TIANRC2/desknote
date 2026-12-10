@@ -123,7 +123,7 @@ export function Editor({
     }
     if (isTauri() && src.startsWith('data:')) {
       try {
-        commit(await invoke<string>('import_attachment', { data: src }))
+        commit(attachmentRef(await invoke<string>('import_attachment', { data: src })))
         return
       } catch (error) {
         // 导入失败就保留 data URI，标好的图不能因为存附件出错而丢

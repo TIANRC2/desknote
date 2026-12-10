@@ -14,6 +14,11 @@ export function attachmentKey(src: string) {
     : null
 }
 
+// 旧版本保存的便笺会把附件键直接写进 src，读入时补回前缀
+export function normalizeAttachmentSrc(src: string) {
+  return /^[0-9a-f]{16}(-\d+)?$/.test(src) ? attachmentRef(src) : src
+}
+
 // Windows 下自定义协议固定是 http://<scheme>.localhost/<key>
 export function imageSrc(src: string) {
   const key = attachmentKey(src)

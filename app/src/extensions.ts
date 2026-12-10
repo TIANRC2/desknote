@@ -5,9 +5,18 @@ import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/stat
 import type { EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { EditorView } from '@tiptap/pm/view'
-import { imageSrc } from './image'
+import { imageSrc, normalizeAttachmentSrc } from './image'
 
 const ImageBase = Image.extend({
+  addAttributes() {
+    return {
+      ...this.parent?.(),
+      src: {
+        default: null,
+        parseHTML: element => normalizeAttachmentSrc(element.getAttribute('src') ?? ''),
+      },
+    }
+  },
   addNodeView() {
     return ({ node }: any) => {
       const dom = document.createElement('span')
