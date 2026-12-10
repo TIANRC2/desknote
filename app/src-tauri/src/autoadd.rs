@@ -215,24 +215,65 @@ pub fn consume_on_paste(app: &AppHandle) {
     consume_record(app, record, sequence);
 }
 
+fn take_by_hash(hash: u64) -> Option<Record> {
+    let mut records = RECORDS.lock().unwrap();
+    let index = records.iter().rposition(|record| record.hash == hash)?;
+    Some(records.remove(index))
+}
+
 // 便笺自己的粘贴事件：前端直接给出粘贴的文字，不依赖键盘钩子和剪贴板读取
 pub fn consume_on_note_paste(app: &AppHandle, text: &str) {
     if text.trim().is_empty() {
         return;
     }
-    let hash = text_fingerprint(text);
-    let record = {
-        let mut records = RECORDS.lock().unwrap();
-        match records.iter().rposition(|record| record.hash == hash) {
-            Some(index) => records.remove(index),
-            None => {
-                log::info!("便笺内粘贴未匹配: len={}", text.len());
+    if let Some(record) = take_by_hash(text_fingerprint(text)) {
+        consume_record(app, record, 0);
+    }
+}
+
+// 便笺自己的粘贴事件里贴进来的是图片：按解码后的像素和自动添加的记录匹配
+pub fn consume_on_note_paste_image(app: &AppHandle, data: &str) {
+    if let Some(("image/png", bytes)) = crate::clipboard::parse_data_url(data) {
+        if let Some((width, height, rgb)) = decode_png(&bytes) {
+            if let Some(record) = take_by_hash(image_fingerprint(width, height, &rgb)) {
+                consume_record(app, record, 0);
                 return;
             }
         }
+    }
+    // 重编码后的像素对不上时，退回按当前剪贴板里的图片匹配
+    let Some(Content::Image(dib)) = clipboard_content() else {
+        return;
     };
-    log::info!("便笺内粘贴已匹配: id={}", record.id);
-    consume_record(app, record, 0);
+    let hash = decode_dib(&dib)
+        .map(|(width, height, rgb)| image_fingerprint(width, height, &rgb))
+        .unwrap_or_else(|| fingerprint(&dib));
+    if let Some(record) = take_by_hash(hash) {
+        consume_record(app, record, 0);
+    }
+}
+
+// 剪贴板里的图片经 WebView2 转成 PNG；解码成 RGB 后和 CF_DIB 的指纹一致
+fn decode_png(bytes: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+    let decoder = png::Decoder::new(std::io::Cursor::new(bytes));
+    let mut reader = decoder.read_info().ok()?;
+    let mut buffer = vec![0; reader.output_buffer_size()?];
+    let info = reader.next_frame(&mut buffer).ok()?;
+    let pixels = &buffer[..info.buffer_size()];
+    let rgb = match info.color_type {
+        png::ColorType::Rgb => pixels.to_vec(),
+        png::ColorType::Rgba => pixels
+            .chunks_exact(4)
+            .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
+            .collect(),
+        png::ColorType::Grayscale => pixels.iter().flat_map(|&gray| [gray; 3]).collect(),
+        png::ColorType::GrayscaleAlpha => pixels
+            .chunks_exact(2)
+            .flat_map(|pixel| [pixel[0]; 3])
+            .collect(),
+        png::ColorType::Indexed => return None,
+    };
+    Some((info.width, info.height, rgb))
 }
 
 fn consume_record(app: &AppHandle, record: Record, sequence: u32) {
@@ -524,7 +565,8 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        channel, decode_dib, decode_text, encode_png, image_fingerprint, text_fingerprint,
+        channel, decode_dib, decode_png, decode_text, encode_png, image_fingerprint,
+        text_fingerprint,
     };
 
     fn header(width: i32, height: i32, bits: u16, compression: u32) -> Vec<u8> {
@@ -548,6 +590,38 @@ mod tests {
         let (width, height, rgb) = decode_dib(&dib).unwrap();
         assert_eq!((width, height), (2, 2));
         assert_eq!(rgb, vec![0, 255, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn png_pixels_match_dib_fingerprint() {
+        // 同一张图：剪贴板里是 CF_DIB，粘贴事件里是 PNG，指纹必须一致
+        let mut dib = header(2, 2, 24, 0);
+        dib.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
+        dib.extend_from_slice(&[0, 255, 0, 255, 255, 255, 0, 0]);
+        let (dib_width, dib_height, dib_rgb) = decode_dib(&dib).unwrap();
+
+        let png = encode_png(dib_width, dib_height, &dib_rgb).unwrap();
+        let (png_width, png_height, png_rgb) = decode_png(&png).unwrap();
+
+        assert_eq!((png_width, png_height), (dib_width, dib_height));
+        assert_eq!(png_rgb, dib_rgb);
+        assert_eq!(
+            image_fingerprint(png_width, png_height, &png_rgb),
+            image_fingerprint(dib_width, dib_height, &dib_rgb)
+        );
+    }
+
+    #[test]
+    fn rgba_png_drops_alpha() {
+        let mut out = Vec::new();
+        {
+            let mut encoder = png::Encoder::new(&mut out, 1, 1);
+            encoder.set_color(png::ColorType::Rgba);
+            encoder.set_depth(png::BitDepth::Eight);
+            let mut writer = encoder.write_header().unwrap();
+            writer.write_image_data(&[10, 20, 30, 40]).unwrap();
+        }
+        assert_eq!(decode_png(&out), Some((1, 1, vec![10, 20, 30])));
     }
 
     #[test]

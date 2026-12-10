@@ -192,10 +192,6 @@ export function Editor({
         handlePaste(_view, event) {
           const data = event.clipboardData
           if (!data) return false
-          // 便笺里的粘贴（Ctrl+V 或右键菜单）都通知后端消费对应的自动添加条目
-          if (isTauri()) {
-            void invoke('note_pasted', { text: data.getData('text/plain') }).catch(() => {})
-          }
           const files = Array.from(data.files)
           if (!files.length) {
             for (const item of Array.from(data.items)) {
@@ -203,6 +199,16 @@ export function Editor({
                 const file = item.getAsFile()
                 if (file) files.push(file)
               }
+            }
+          }
+          // 便笺里的粘贴（Ctrl+V 或右键菜单）都通知后端消费对应的自动添加条目
+          if (isTauri()) {
+            void invoke('note_pasted', { text: data.getData('text/plain') }).catch(() => {})
+            const image = files.find(isImageFile)
+            if (image) {
+              void fileToDataUrl(image)
+                .then(dataUrl => invoke('note_pasted_image', { data: dataUrl }))
+                .catch(() => {})
             }
           }
           if (!files.length) return false

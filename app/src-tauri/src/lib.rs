@@ -301,6 +301,12 @@ fn note_pasted(app: tauri::AppHandle, text: String) {
     autoadd::consume_on_note_paste(&app, &text);
 }
 
+// 便笺里粘贴图片：按图片内容消费对应的自动添加条目
+#[tauri::command]
+fn note_pasted_image(app: tauri::AppHandle, data: String) {
+    autoadd::consume_on_note_paste_image(&app, &data);
+}
+
 #[tauri::command]
 fn cache_dir(app: tauri::AppHandle) -> String {
     attachments::current_dir(&app)
@@ -608,6 +614,7 @@ pub fn run() {
             pause_hotkeys,
             set_auto_add,
             note_pasted,
+            note_pasted_image,
             cache_dir,
             set_cache_dir,
             cleanup_attachments,
