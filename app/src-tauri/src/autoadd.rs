@@ -1,5 +1,7 @@
 use std::collections::hash_map::DefaultHasher;
+use std::fs;
 use std::hash::{Hash, Hasher};
+use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -19,9 +21,13 @@ use crate::clipboard;
 const CF_DIB: u32 = 8;
 const CF_DIBV5: u32 = 17;
 const CF_UNICODETEXT: u32 = 13;
+const CF_HDROP: u32 = 15;
+// 和便笺里粘贴文件的限制一致，太大的文件不复制进缓存
+const FILE_LIMIT: u64 = 50 * 1024 * 1024;
 
 static ENABLED_IMAGE: AtomicBool = AtomicBool::new(true);
 static ENABLED_TEXT: AtomicBool = AtomicBool::new(true);
+static ENABLED_FILE: AtomicBool = AtomicBool::new(true);
 static LAST_SEQ: AtomicU32 = AtomicU32::new(0);
 static READY: AtomicBool = AtomicBool::new(false);
 static LATEST_WINDOW: Mutex<Option<String>> = Mutex::new(None);
@@ -54,16 +60,20 @@ struct Record {
     label: String,
     // 添加时的剪贴板序号：序号没变就能直接确认还是这条内容
     sequence: u32,
+    // 文件条目的文件名；便笺内粘贴时按它匹配，不依赖剪贴板序号
+    names: Vec<String>,
 }
 
 enum Content {
     Image(Vec<u8>),
     Text(String),
+    Files(Vec<PathBuf>),
 }
 
-pub fn set_enabled(image: bool, text: bool) {
+pub fn set_enabled(image: bool, text: bool, file: bool) {
     ENABLED_IMAGE.store(image, Ordering::Relaxed);
     ENABLED_TEXT.store(text, Ordering::Relaxed);
+    ENABLED_FILE.store(file, Ordering::Relaxed);
 }
 
 // 记录最近新建的便笺窗口；自动添加的内容都放进这个窗口
@@ -79,6 +89,9 @@ pub fn poll(app: &AppHandle) {
     // 这次剪贴板变化是不是刚从 Win+V 历史里选出来的
     let history = crate::deliver::take_history();
     let Some(label) = target(app) else { return };
+    // 文件条目先发出去，导入缓存留给后台线程
+    let mut file_queue: Option<Vec<PathBuf>> = None;
+    let mut file_names: Vec<String> = Vec::new();
 
     let (kind, value, hash) = match content {
         Content::Image(dib) => {
@@ -157,6 +170,45 @@ pub fn poll(app: &AppHandle) {
             }
             ("text", text, hash)
         }
+        Content::Files(paths) => {
+            if !ENABLED_FILE.load(Ordering::Relaxed) {
+                return;
+            }
+            let hash = files_fingerprint(&paths);
+            if just_consumed(hash) {
+                return;
+            }
+            if let Some(record) = take_matching(hash) {
+                if history {
+                    consume_record(app, record, sequence);
+                } else {
+                    put_back(record, sequence);
+                }
+                return;
+            }
+            if history {
+                return;
+            }
+            if duplicate(&label, hash) {
+                return;
+            }
+            let files = importable(&paths);
+            if files.is_empty() {
+                return;
+            }
+            let value = serde_json::Value::Array(
+                files
+                    .iter()
+                    .map(|(_, name, size, modified)| {
+                        serde_json::json!({ "name": name, "size": size, "modified": modified })
+                    })
+                    .collect(),
+            )
+            .to_string();
+            file_names = files.iter().map(|(_, name, _, _)| name.clone()).collect();
+            file_queue = Some(files.into_iter().map(|(path, _, _, _)| path).collect());
+            ("file", value, hash)
+        }
     };
 
     let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
@@ -168,7 +220,12 @@ pub fn poll(app: &AppHandle) {
         log::error!("自动添加发送失败: {error}");
         return;
     }
-    remember(id, hash, sequence, label);
+    let queued = file_queue.map(|paths| (label.clone(), paths));
+    remember(id, hash, sequence, label, file_names);
+    if let Some((label, paths)) = queued {
+        let app = app.clone();
+        std::thread::spawn(move || import_files(&app, &label, id, &paths));
+    }
 }
 
 // 按 Ctrl+V 粘贴后（便笺里或其他应用都算），把便笺里对应的自动添加条目删掉
@@ -198,6 +255,7 @@ pub fn consume_on_paste(app: &AppHandle) {
                     .map(|(width, height, rgb)| image_fingerprint(width, height, &rgb))
                     .unwrap_or_else(|| fingerprint(dib)),
                 Content::Text(text) => text_fingerprint(text),
+                Content::Files(paths) => files_fingerprint(paths),
             };
             let records = RECORDS.lock().unwrap();
             records.iter().rposition(|record| record.hash == hash)
@@ -228,6 +286,27 @@ pub fn consume_on_note_paste(app: &AppHandle, text: &str) {
     }
     if let Some(record) = take_by_hash(text_fingerprint(text)) {
         consume_record(app, record, 0);
+    }
+}
+
+// 便笺里粘贴文件：前端给出文件名，按名字找对应的自动添加条目，不依赖剪贴板序号
+pub fn consume_on_note_paste_files(app: &AppHandle, names: &[String]) -> bool {
+    if names.is_empty() {
+        return false;
+    }
+    let record = {
+        let mut records = RECORDS.lock().unwrap();
+        let index = records.iter().rposition(|record| {
+            record.names.len() == names.len() && record.names.iter().zip(names).all(|(a, b)| a == b)
+        });
+        index.map(|index| records.remove(index))
+    };
+    match record {
+        Some(record) => {
+            consume_record(app, record, 0);
+            true
+        }
+        None => false,
     }
 }
 
@@ -315,7 +394,10 @@ fn take_new_content() -> Option<(Content, u32)> {
     {
         return None;
     }
-    if !ENABLED_IMAGE.load(Ordering::Relaxed) && !ENABLED_TEXT.load(Ordering::Relaxed) {
+    if !ENABLED_IMAGE.load(Ordering::Relaxed)
+        && !ENABLED_TEXT.load(Ordering::Relaxed)
+        && !ENABLED_FILE.load(Ordering::Relaxed)
+    {
         return None;
     }
     let content = read_content()?;
@@ -343,6 +425,12 @@ fn read_content() -> Option<Content> {
         };
         if let Some(format) = image {
             return read_handle(format).map(Content::Image);
+        }
+        // 资源管理器复制文件放的是 CF_HDROP；优先于可能附带进来的路径文字
+        if unsafe { IsClipboardFormatAvailable(CF_HDROP) }.is_ok() {
+            return read_handle(CF_HDROP)
+                .and_then(|bytes| decode_dropfiles(&bytes))
+                .map(Content::Files);
         }
         if unsafe { IsClipboardFormatAvailable(CF_UNICODETEXT) }.is_ok() {
             return read_handle(CF_UNICODETEXT).map(|bytes| Content::Text(decode_text(&bytes)));
@@ -375,6 +463,93 @@ fn decode_text(bytes: &[u8]) -> String {
     String::from_utf16_lossy(&wide)
 }
 
+// CF_HDROP：DROPFILES 头后面是双 NUL 结尾的路径列表
+fn decode_dropfiles(bytes: &[u8]) -> Option<Vec<PathBuf>> {
+    let u32_at = |offset: usize| -> Option<u32> {
+        Some(u32::from_le_bytes(
+            bytes.get(offset..offset + 4)?.try_into().ok()?,
+        ))
+    };
+    let header = u32_at(0)? as usize;
+    let wide = u32_at(16)? != 0;
+    let data = bytes.get(header..)?;
+
+    let mut paths = Vec::new();
+    if wide {
+        let units: Vec<u16> = data
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect();
+        for part in units.split(|&unit| unit == 0) {
+            if part.is_empty() {
+                break;
+            }
+            paths.push(PathBuf::from(String::from_utf16_lossy(part)));
+        }
+    } else {
+        for part in data.split(|&byte| byte == 0) {
+            if part.is_empty() {
+                break;
+            }
+            paths.push(PathBuf::from(String::from_utf8_lossy(part).into_owned()));
+        }
+    }
+    (!paths.is_empty()).then_some(paths)
+}
+
+// 只收能放进便笺的普通文件，返回（路径、文件名、大小、修改时间毫秒）
+fn importable(paths: &[PathBuf]) -> Vec<(PathBuf, String, u64, u64)> {
+    paths
+        .iter()
+        .filter_map(|path| {
+            let meta = fs::metadata(path).ok()?;
+            if !meta.is_file() || meta.len() > FILE_LIMIT {
+                return None;
+            }
+            let name = path
+                .file_name()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_else(|| "文件".to_string());
+            let modified = meta
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|duration| duration.as_millis() as u64)
+                .unwrap_or(0);
+            Some((path.clone(), name, meta.len(), modified))
+        })
+        .collect()
+}
+
+// 后台导入文件；完成后按 id 回填前端先占位的条目，图片文件会被换成图片
+fn import_files(app: &AppHandle, label: &str, id: u64, paths: &[PathBuf]) {
+    let files: Vec<serde_json::Value> = paths
+        .iter()
+        .enumerate()
+        .map(|(index, path)| match attachments::import_path(app, path) {
+            Ok(stored) if stored.mime.starts_with("image/") => serde_json::json!({
+                "index": index,
+                "type": "image",
+                "src": attachments::reference(&stored.key),
+            }),
+            Ok(stored) => serde_json::json!({
+                "index": index,
+                "type": "file",
+                "file": stored.key,
+                "mime": stored.mime,
+            }),
+            Err(error) => {
+                log::error!("自动添加文件保存失败: {error}");
+                serde_json::json!({ "index": index, "failed": true })
+            }
+        })
+        .collect();
+    let ready = serde_json::json!({ "id": id, "files": files });
+    if let Err(error) = app.emit_to(label, "desknote-autoadd-files", ready) {
+        log::error!("自动添加文件回填失败: {error}");
+    }
+}
+
 fn just_consumed(hash: u64) -> bool {
     let guard = JUST_CONSUMED.lock().unwrap();
     guard
@@ -400,6 +575,13 @@ fn image_fingerprint(width: u32, height: u32, rgb: &[u8]) -> u64 {
 // 只把换行符统一，历史里的文本可能被换成 CRLF
 fn text_fingerprint(text: &str) -> u64 {
     fingerprint(text.replace("\r\n", "\n").replace('\r', "\n").as_bytes())
+}
+
+fn files_fingerprint(paths: &[PathBuf]) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    "files".hash(&mut hasher);
+    paths.hash(&mut hasher);
+    hasher.finish()
 }
 
 // Win+V 选中历史项会直接粘贴，没有 Ctrl+V 可等；
@@ -432,13 +614,14 @@ fn duplicate(label: &str, hash: u64) -> bool {
     same
 }
 
-fn remember(id: u64, hash: u64, sequence: u32, label: String) {
+fn remember(id: u64, hash: u64, sequence: u32, label: String, names: Vec<String>) {
     let mut records = RECORDS.lock().unwrap();
     records.push(Record {
         id,
         hash,
         label,
         sequence,
+        names,
     });
     if records.len() > RECORD_LIMIT {
         records.remove(0);
@@ -565,9 +748,10 @@ fn encode_png(width: u32, height: u32, rgb: &[u8]) -> Option<Vec<u8>> {
 #[cfg(test)]
 mod tests {
     use super::{
-        channel, decode_dib, decode_png, decode_text, encode_png, image_fingerprint,
-        text_fingerprint,
+        channel, decode_dib, decode_dropfiles, decode_png, decode_text, encode_png,
+        files_fingerprint, image_fingerprint, text_fingerprint,
     };
+    use std::path::PathBuf;
 
     fn header(width: i32, height: i32, bits: u16, compression: u32) -> Vec<u8> {
         let mut out = vec![0u8; 40];
@@ -696,6 +880,43 @@ mod tests {
     #[test]
     fn text_fingerprint_normalizes_line_endings() {
         assert_eq!(text_fingerprint("a\r\nb\rc"), text_fingerprint("a\nb\nc"));
+    }
+
+    fn dropfiles(paths: &[&str]) -> Vec<u8> {
+        let mut out = vec![0u8; 20];
+        out[0..4].copy_from_slice(&20u32.to_le_bytes());
+        out[16..20].copy_from_slice(&1i32.to_le_bytes());
+        let mut wide: Vec<u16> = paths
+            .iter()
+            .flat_map(|path| path.encode_utf16().chain([0]))
+            .collect();
+        wide.push(0);
+        for unit in wide {
+            out.extend_from_slice(&unit.to_le_bytes());
+        }
+        out
+    }
+
+    #[test]
+    fn dropfiles_yields_paths() {
+        let bytes = dropfiles(&[r"C:\Temp\a.txt", r"D:\图片\b.png"]);
+        assert_eq!(
+            decode_dropfiles(&bytes),
+            Some(vec![
+                PathBuf::from(r"C:\Temp\a.txt"),
+                PathBuf::from(r"D:\图片\b.png")
+            ])
+        );
+        assert_eq!(decode_dropfiles(&[]), None);
+        assert_eq!(decode_dropfiles(&[0u8; 8]), None);
+    }
+
+    #[test]
+    fn files_fingerprint_tracks_paths() {
+        let a = [PathBuf::from(r"C:\a")];
+        let b = [PathBuf::from(r"C:\b")];
+        assert_eq!(files_fingerprint(&a), files_fingerprint(&a));
+        assert_ne!(files_fingerprint(&a), files_fingerprint(&b));
     }
 
     #[test]

@@ -291,8 +291,8 @@ fn pause_hotkeys(paused: bool) {
 }
 
 #[tauri::command]
-fn set_auto_add(image: bool, text: bool) {
-    autoadd::set_enabled(image, text);
+fn set_auto_add(image: bool, text: bool, file: bool) {
+    autoadd::set_enabled(image, text, file);
 }
 
 // 便笺里发生粘贴（Ctrl+V 或右键菜单）：按粘贴的文字消费对应的自动添加条目
@@ -305,6 +305,14 @@ fn note_pasted(app: tauri::AppHandle, text: String) {
 #[tauri::command]
 fn note_pasted_image(app: tauri::AppHandle, data: String) {
     autoadd::consume_on_note_paste_image(&app, &data);
+}
+
+// 便笺里粘贴文件（右键菜单粘贴没有键盘钩子）：先按文件名匹配，再退回按剪贴板匹配
+#[tauri::command]
+fn note_pasted_files(app: tauri::AppHandle, names: Vec<String>) {
+    if !autoadd::consume_on_note_paste_files(&app, &names) {
+        autoadd::consume_on_paste(&app);
+    }
 }
 
 #[tauri::command]
@@ -615,6 +623,7 @@ pub fn run() {
             set_auto_add,
             note_pasted,
             note_pasted_image,
+            note_pasted_files,
             cache_dir,
             set_cache_dir,
             cleanup_attachments,

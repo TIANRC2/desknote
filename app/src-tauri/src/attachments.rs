@@ -173,12 +173,86 @@ fn looks_like_svg(bytes: &[u8]) -> bool {
 pub fn import(app: &AppHandle, data: &str) -> Result<String, String> {
     let (_, bytes) =
         crate::clipboard::parse_data_url(data).ok_or_else(|| "无法解析文件内容".to_string())?;
+    import_bytes(app, &bytes)
+}
+
+pub fn import_bytes(app: &AppHandle, bytes: &[u8]) -> Result<String, String> {
     // 迁移缓存时挡住导入，避免文件写进刚被切走的旧目录
     let store = app.state::<Store>();
     let guard = store.cache_dir.lock().unwrap();
     let dir = guard.clone();
     fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    import_in(&dir, &bytes)
+    import_in(&dir, bytes)
+}
+
+pub struct StoredFile {
+    pub key: String,
+    pub mime: &'static str,
+}
+
+struct CachedFile {
+    path: PathBuf,
+    len: u64,
+    modified: Option<SystemTime>,
+    key: String,
+    mime: &'static str,
+}
+
+// 同一个文件（路径、大小、修改时间都没变）再次复制时直接复用缓存键，不再读一遍内容。
+// shortcut: 内容变了但修改时间被原样保留时可能误判为同一份，实际几乎不会遇到
+static FILES: Mutex<Vec<CachedFile>> = Mutex::new(Vec::new());
+const CACHED_FILES: usize = 256;
+
+pub fn import_path(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
+    let meta = fs::metadata(path).map_err(|error| error.to_string())?;
+    let len = meta.len();
+    let modified = meta.modified().ok();
+    if let Some((key, mime)) = cached_file(app, path, len, modified) {
+        return Ok(StoredFile { key, mime });
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let key = import_bytes(app, &bytes)?;
+    let mime = image_mime(&bytes[..bytes.len().min(1024)]);
+    remember_file(path, len, modified, &key, mime);
+    Ok(StoredFile { key, mime })
+}
+
+// 缓存可能被手动清理过，命中后仍要确认文件还在，避免给出失效的键
+fn cached_file(
+    app: &AppHandle,
+    path: &Path,
+    len: u64,
+    modified: Option<SystemTime>,
+) -> Option<(String, &'static str)> {
+    let (key, mime) = {
+        let files = FILES.lock().unwrap();
+        let entry = files
+            .iter()
+            .find(|entry| entry.path == path && entry.len == len && entry.modified == modified)?;
+        (entry.key.clone(), entry.mime)
+    };
+    resolve(app, &key).map(|_| (key, mime))
+}
+
+fn remember_file(
+    path: &Path,
+    len: u64,
+    modified: Option<SystemTime>,
+    key: &str,
+    mime: &'static str,
+) {
+    let mut files = FILES.lock().unwrap();
+    files.retain(|entry| entry.path != path || entry.len != len || entry.modified != modified);
+    files.push(CachedFile {
+        path: path.to_path_buf(),
+        len,
+        modified,
+        key: key.to_string(),
+        mime,
+    });
+    if files.len() > CACHED_FILES {
+        files.remove(0);
+    }
 }
 
 pub fn resolve(app: &AppHandle, file: &str) -> Option<PathBuf> {

@@ -8,6 +8,7 @@ const SAVE_DIR_KEY = 'desknote.saveDir'
 const CACHE_DIR_KEY = 'desknote.cacheDir'
 const AUTO_ADD_IMAGE_KEY = 'desknote.autoAddImage'
 const AUTO_ADD_TEXT_KEY = 'desknote.autoAddText'
+const AUTO_ADD_FILE_KEY = 'desknote.autoAddFile'
 const DELETE_ON_PASTE_KEY = 'desknote.deleteOnPaste'
 // 上一个版本用一个开关管两类；没有单独设置时沿用它的值
 const LEGACY_AUTO_ADD_KEY = 'desknote.autoAdd'
@@ -64,8 +65,20 @@ export function loadAutoAddText(): boolean {
   ) !== 'off'
 }
 
+export function loadAutoAddFile(): boolean {
+  return (
+    localStorage.getItem(AUTO_ADD_FILE_KEY) ?? localStorage.getItem(LEGACY_AUTO_ADD_KEY)
+  ) !== 'off'
+}
+
 export function saveAutoAddImage(value: boolean) {
   localStorage.setItem(AUTO_ADD_IMAGE_KEY, value ? 'on' : 'off')
+  persistSettings()
+  applyAutoAdd()
+}
+
+export function saveAutoAddFile(value: boolean) {
+  localStorage.setItem(AUTO_ADD_FILE_KEY, value ? 'on' : 'off')
   persistSettings()
   applyAutoAdd()
 }
@@ -81,6 +94,7 @@ export function applyAutoAdd() {
   void invoke('set_auto_add', {
     image: loadAutoAddImage(),
     text: loadAutoAddText(),
+    file: loadAutoAddFile(),
   }).catch(error => {
     console.error('apply auto add failed', error)
   })

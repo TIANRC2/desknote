@@ -355,7 +355,12 @@ export const AutoAdded = Extension.create({
                   : { ...item, from: from.pos, to: to.pos }
               })
               .filter((item): item is AutoAddedItem => item !== null)
-            if (action?.add) next = [...next, action.add].slice(-50)
+            const added = action?.add
+            if (added) {
+              // 同一条记录在一次替换后可能被重新登记，先去掉旧的范围
+              next = next.filter(item => item.id !== added.id)
+              next = [...next, added].slice(-50)
+            }
             if (action?.remove !== undefined) {
               next = next.filter(item => item.id !== action.remove)
             }

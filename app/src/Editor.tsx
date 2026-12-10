@@ -28,6 +28,8 @@ import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
 import { attachmentRef, fileToDataUrl, imageSrc, isImageFile } from './image'
+import { findFile, rememberFile } from './file-cache'
+import type { StoredFileRef } from './file-cache'
 import { consumePendingCut, copyImage, copySelection, cutSelection, isTauri } from './clipboard'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
@@ -39,6 +41,9 @@ type Props = {
   onSelection: (info: SelectionInfo) => void
   onFocusChange: (focused: boolean) => void
 }
+
+// 粘贴/拖入的文件占位键要跨多次插入保持唯一
+let pasteSeq = 0
 
 const extensions = [
   StarterKit.configure({
@@ -148,39 +153,104 @@ export function Editor({
     }
     if (!accepted.length) return
 
-    const content = await Promise.all(
-      accepted.map(async file => {
-        const data = await fileToDataUrl(file)
-        const image = isImageFile(file)
-        if (!isTauri()) {
-          if (image) return { type: 'image', attrs: { src: data } }
-          console.warn('网页调试版不支持文件附件')
-          return null
-        }
-        try {
-          const stored = await invoke<string>('import_attachment', { data })
-          if (image) {
-            return { type: 'image', attrs: { src: attachmentRef(stored) } }
-          }
-          return {
-            type: 'file',
-            attrs: {
-              name: file.name || '文件',
-              mime: file.type,
-              size: file.size,
-              file: stored,
-            },
-          }
-        } catch (error) {
-          console.error('import attachment failed', error)
-          window.alert(`附件导入失败：${String(error)}`)
-          return null
-        }
-      }),
-    )
+    // 先插入文件名占位，读取和导入放后台，大文件不会让便笺卡住
+    const seq = ++pasteSeq
+    const tokens = accepted.map((_, index) => `pending/paste/${seq}/${index}`)
+    editor
+      .chain()
+      .focus()
+      .insertContent(
+        accepted.map((file, index) => ({
+          type: 'file',
+          attrs: {
+            name: file.name || '文件',
+            size: file.size,
+            file: tokens[index],
+          },
+        })),
+      )
+      .run()
 
-    const nodes = content.filter(node => node !== null)
-    if (nodes.length) editor.chain().focus().insertContent(nodes).run()
+    // 占位节点可能被删除或随便笺切换消失，找不到就跳过
+    const findPending = (token: string) => {
+      let found: number | null = null
+      editorRef.current?.state.doc.descendants((node, pos) => {
+        if (node.type.name === 'file' && node.attrs.file === token) {
+          found = pos
+          return false
+        }
+        return true
+      })
+      return found
+    }
+
+    const fill = (token: string, stored: StoredFileRef) => {
+      const current = editorRef.current
+      const pos = findPending(token)
+      if (!current || pos === null) return
+      const node = current.state.doc.nodeAt(pos)
+      if (!node) return
+      const tr = current.state.tr
+      if (stored.type === 'image') {
+        tr.replaceWith(
+          pos,
+          pos + node.nodeSize,
+          current.schema.nodes.image.create({ src: stored.src }),
+        )
+      } else {
+        tr.setNodeMarkup(pos, undefined, {
+          ...node.attrs,
+          file: stored.file,
+          mime: stored.mime,
+        })
+      }
+      current.view.dispatch(tr)
+    }
+
+    const remove = (token: string) => {
+      const current = editorRef.current
+      const pos = findPending(token)
+      if (!current || pos === null) return
+      const node = current.state.doc.nodeAt(pos)
+      if (node) current.view.dispatch(current.state.tr.delete(pos, pos + node.nodeSize))
+    }
+
+    for (const [index, file] of accepted.entries()) {
+      const token = tokens[index]
+      const image = isImageFile(file)
+      // 同样的文件已经导入过就直接复用，不再读一遍内容
+      const cached = findFile(file.name, file.size, file.lastModified)
+      if (cached) {
+        fill(token, cached)
+        continue
+      }
+      if (!isTauri()) {
+        if (!image) {
+          remove(token)
+          console.warn('网页调试版不支持文件附件')
+          continue
+        }
+        void fileToDataUrl(file)
+          .then(src => fill(token, { type: 'image', src }))
+          .catch(() => remove(token))
+        continue
+      }
+      void fileToDataUrl(file)
+        .then(data => invoke<string>('import_attachment', { data }))
+        .then(key => {
+          const name = file.name || '文件'
+          const stored: StoredFileRef = image
+            ? { type: 'image', src: attachmentRef(key) }
+            : { type: 'file', name, file: key, mime: file.type, size: file.size }
+          rememberFile(file.name, file.size, file.lastModified, stored)
+          fill(token, stored)
+        })
+        .catch((error: unknown) => {
+          console.error('import attachment failed', error)
+          remove(token)
+          window.alert(`附件导入失败：${String(error)}`)
+        })
+    }
   }, [])
 
   const editor = useEditor(
@@ -210,6 +280,10 @@ export function Editor({
                 .then(dataUrl => invoke('note_pasted_image', { data: dataUrl }))
                 .catch(() => {})
             }
+            // 右键菜单粘贴没有键盘钩子：文件条目按文件名消费，其余退回按剪贴板匹配
+            void invoke('note_pasted_files', { names: files.map(file => file.name) }).catch(
+              () => {},
+            )
           }
           if (!files.length) return false
           event.preventDefault()

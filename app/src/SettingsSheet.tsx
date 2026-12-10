@@ -7,12 +7,14 @@ import { useUpdater } from './updater'
 import { loadHotkeys, saveHotkeys, keyCombo } from './hotkeys'
 import type { Hotkeys } from './hotkeys'
 import {
+  loadAutoAddFile,
   loadAutoAddImage,
   loadAutoAddText,
   loadCacheDir,
   loadCloseBehavior,
   loadDeleteOnPaste,
   loadSaveDir,
+  saveAutoAddFile,
   saveAutoAddImage,
   saveAutoAddText,
   saveCacheDir,
@@ -60,6 +62,7 @@ export function SettingsSheet({
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
   const [autoAddImage, setAutoAddImage] = useState(loadAutoAddImage)
   const [autoAddText, setAutoAddText] = useState(loadAutoAddText)
+  const [autoAddFile, setAutoAddFile] = useState(loadAutoAddFile)
   const [deleteOnPaste, setDeleteOnPaste] = useState(loadDeleteOnPaste)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
   const [dirError, setDirError] = useState('')
@@ -86,6 +89,7 @@ export function SettingsSheet({
     setCloseBehavior(loadCloseBehavior())
     setAutoAddImage(loadAutoAddImage())
     setAutoAddText(loadAutoAddText())
+    setAutoAddFile(loadAutoAddFile())
     setDeleteOnPaste(loadDeleteOnPaste())
     setSaveDir(loadSaveDir())
     setDirError('')
@@ -340,9 +344,23 @@ export function SettingsSheet({
                 }}
               />
             </div>
+
+            <div className="settings-row">
+              <span className="settings-label">文件自动添加</span>
+              <Switch
+                data-lg-no-drag
+                aria-label="文件自动添加"
+                checked={autoAddFile}
+                onCheckedChange={next => {
+                  setAutoAddFile(next)
+                  saveAutoAddFile(next)
+                }}
+              />
+            </div>
           </div>
           <p className="settings-note">
             按 Ctrl+V 粘贴（在便笺里或其他应用都算），或从剪贴板历史里选中这条内容后，对应条目会自动从便笺移除。
+            超过 50 MB 的文件不会自动添加。
           </p>
         </section>
 

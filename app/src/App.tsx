@@ -12,6 +12,7 @@ import type { SelectionInfo } from './editor-utils'
 import { autoAddedKey, autoAddedRange } from './extensions'
 import { copySelection, cutSelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
+import { rememberFile } from './file-cache'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
 import { deleteNoteFile, DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
@@ -21,10 +22,38 @@ import { applyHotkeys } from './hotkeys'
 import { applyAutoAdd, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
 
 type FileRef = { path: string; name: string }
-type AutoAdd = { id: number; kind: 'image' | 'text'; value: string }
+type AutoAdd = { id: number; kind: 'image' | 'text' | 'file'; value: string }
+type CopiedFile = { name: string; size: number; modified: number }
+type StoredCopy = {
+  index: number
+  type?: 'image' | 'file'
+  src?: string
+  file?: string
+  mime?: string
+  failed?: boolean
+}
+
+// 文件条目先占位，后台导入完成后按这个键回填
+const pendingFileKey = (id: number, index: number) => `pending/${id}/${index}`
 
 const clampZoom = (value: number) =>
   Math.min(3, Math.max(0.4, Math.round(value * 10) / 10))
+
+// 自动添加的文字或文件追加到末尾；末尾是空段落就填进去，否则新起一段
+function appendAutoAdded(editor: TiptapEditor, nodes: any[], id: number) {
+  const doc = editor.state.doc
+  const last = doc.lastChild
+  const emptyLine = last?.type.name === 'paragraph' && !last.lastChild
+  const at = emptyLine ? doc.content.size - 1 : doc.content.size
+  const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
+  const node = emptyLine ? nodes : editor.schema.nodes.paragraph.create(null, nodes)
+  const from = emptyLine ? at : at + 1
+  editor.view.dispatch(
+    editor.state.tr.insert(at, node).setMeta(autoAddedKey, {
+      add: { id, from, to: from + size },
+    }),
+  )
+}
 
 export default function App() {
   return <Notepad />
@@ -84,6 +113,8 @@ function Notepad() {
   const [menuFile, setMenuFile] = useState<{ file: string; name: string } | null>(null)
 
   const editorRef = useRef<TiptapEditor | null>(null)
+  // 自动添加的文件条目：占位键 → 文件元信息，导入完成后用来写进文件缓存
+  const copiedFilesRef = useRef(new Map<string, CopiedFile>())
   const findInputRef = useRef<HTMLInputElement>(null)
   // 和编辑器内容比对来判断是否有未保存修改：编辑器就绪时也会触发一次 onChange
   const savedHtmlRef = useRef('')
@@ -386,6 +417,20 @@ function Notepad() {
               add: { id: event.payload.id, from, to: from + image.nodeSize },
             }),
           )
+        } else if (event.payload.kind === 'file') {
+          // 复制的文件先显示文件名占位；导入缓存完成后由 desknote-autoadd-files 回填
+          const items = JSON.parse(event.payload.value) as CopiedFile[]
+          const nodes = items.map((item, index) => {
+            const token = pendingFileKey(event.payload.id, index)
+            copiedFilesRef.current.set(token, item)
+            return editor.schema.nodes.file.create({
+              name: item.name,
+              size: item.size,
+              file: token,
+            })
+          })
+          if (!nodes.length) return
+          appendAutoAdded(editor, nodes, event.payload.id)
         } else {
           // 多行文字保留换行；每次复制的内容各占一行
           const nodes = event.payload.value
@@ -396,18 +441,7 @@ function Notepad() {
               ...(line ? [editor.schema.text(line)] : []),
             ])
           if (!nodes.length) return
-          const emptyLine = last?.type.name === 'paragraph' && !last.lastChild
-          const at = emptyLine ? doc.content.size - 1 : doc.content.size
-          const size = nodes.reduce((total, node) => total + node.nodeSize, 0)
-          const node = emptyLine
-            ? nodes
-            : editor.schema.nodes.paragraph.create(null, nodes)
-          const from = emptyLine ? at : at + 1
-          editor.view.dispatch(
-            editor.state.tr.insert(at, node).setMeta(autoAddedKey, {
-              add: { id: event.payload.id, from, to: from + size },
-            }),
-          )
+          appendAutoAdded(editor, nodes, event.payload.id)
         }
       },
       { target: getCurrentWebviewWindow().label },
@@ -452,6 +486,102 @@ function Notepad() {
             remove: event.payload.id,
           }),
         )
+      },
+      { target: getCurrentWebviewWindow().label },
+    ).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [])
+
+  // 后台把复制的文件存进附件缓存后，回填先占位的条目；图片文件换成一整张图
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen<{ id: number; files: StoredCopy[] }>(
+      'desknote-autoadd-files',
+      event => {
+        const editor = editorRef.current
+        if (!editor) return
+        const { id, files } = event.payload
+        const prefix = `pending/${id}/`
+        const forget = () => {
+          for (const key of copiedFilesRef.current.keys()) {
+            if (key.startsWith(prefix)) copiedFilesRef.current.delete(key)
+          }
+        }
+        const range = autoAddedRange(editor.state, id)
+        if (!range) {
+          forget()
+          return
+        }
+
+        const pending = new Map<string, number>()
+        editor.state.doc.nodesBetween(range.from, range.to, (node, pos) => {
+          if (node.type.name === 'file' && node.attrs.file.startsWith(`pending/${id}/`)) {
+            pending.set(node.attrs.file, pos)
+          }
+        })
+        if (!pending.size) {
+          forget()
+          return
+        }
+
+        // 从后往前改：删掉失败条目时不会挪动前面节点的位置
+        const ops = files
+          .map(file => ({ file, pos: pending.get(pendingFileKey(id, file.index)) }))
+          .filter((op): op is { file: StoredCopy; pos: number } => op.pos !== undefined)
+          .sort((a, b) => b.pos - a.pos)
+
+        const tr = editor.state.tr
+        let changed = false
+        let removed = 0
+        for (const { file, pos } of ops) {
+          const node = editor.state.doc.nodeAt(pos)
+          if (!node || node.type.name !== 'file') continue
+          const meta = copiedFilesRef.current.get(pendingFileKey(id, file.index))
+          if (file.failed) {
+            tr.delete(pos, pos + node.nodeSize)
+            removed += 1
+          } else if (file.type === 'image' && file.src) {
+            tr.replaceWith(
+              pos,
+              pos + node.nodeSize,
+              editor.schema.nodes.image.create({ src: file.src }),
+            )
+            if (meta) {
+              rememberFile(meta.name, meta.size, meta.modified, {
+                type: 'image',
+                src: file.src,
+              })
+            }
+          } else if (file.file) {
+            tr.setNodeMarkup(pos, undefined, {
+              ...node.attrs,
+              file: file.file,
+              mime: file.mime ?? '',
+            })
+            if (meta) {
+              rememberFile(meta.name, meta.size, meta.modified, {
+                type: 'file',
+                name: meta.name,
+                file: file.file,
+                mime: file.mime ?? '',
+                size: meta.size,
+              })
+            }
+          }
+          changed = true
+        }
+        if (changed) {
+          // 替换叶子节点时 PM 会把原范围判为已删除，这里按新范围重新登记
+          const to = range.to - removed
+          if (to > range.from) {
+            tr.setMeta(autoAddedKey, { add: { id, from: range.from, to } })
+          }
+          editor.view.dispatch(tr)
+        }
+        forget()
       },
       { target: getCurrentWebviewWindow().label },
     ).then(unlisten => {
