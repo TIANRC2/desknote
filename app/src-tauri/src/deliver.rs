@@ -4,7 +4,7 @@ use std::thread::sleep;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::attachments;
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
 use windows::Win32::System::DataExchange::GetClipboardSequenceNumber;
@@ -21,7 +21,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_SYSKEYDOWN, WM_SYSKEYUP,
 };
 
-use crate::clipboard::{ClipFile, write_clipboard};
+use crate::clipboard::{ClipFile, clip_dir, write_clipboard, write_clipboard_in};
 use crate::hud;
 use crate::panel;
 
@@ -34,6 +34,9 @@ const DEFAULT_PASTE: &str = "Ctrl+Alt+Shift+V";
 const DEFAULT_OPEN: &str = "Ctrl+Alt+Shift+B";
 const DEFAULT_SHOW: &str = "Ctrl+Alt+Shift+N";
 const LIMIT: usize = 5;
+// 分步粘贴的节奏：写完剪贴板到发 Ctrl+V 的间隔，以及目标程序处理上一步的时间
+const PASTE_SETTLE: Duration = Duration::from_millis(15);
+const STEP_GAP: Duration = Duration::from_millis(150);
 
 static BUSY: AtomicBool = AtomicBool::new(false);
 static NEXT_ID: AtomicU64 = AtomicU64::new(1);
@@ -54,6 +57,16 @@ struct PendingDelete {
     sequence: u32,
 }
 
+// 一次粘贴里同类连续的一段内容，由前端按文档顺序切好；end 表示后面要换行
+#[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct Segment {
+    pub html: String,
+    pub text: String,
+    pub images: Vec<String>,
+    pub files: Vec<ClipFile>,
+    pub end: bool,
+}
+
 #[derive(Clone, Default, PartialEq, Serialize)]
 pub struct Payload {
     pub html: String,
@@ -61,6 +74,7 @@ pub struct Payload {
     pub preview: String,
     pub images: Vec<String>,
     pub files: Vec<ClipFile>,
+    pub segments: Vec<Segment>,
     pub id: u64,
     pub at: u64,
 }
@@ -520,11 +534,72 @@ fn on_paste(app: &AppHandle) {
     });
 }
 
-// 先粘全部图片和文件（一次文件列表），再粘文字；返回是否真的粘贴了
+// 按复制时切好的片段依次粘贴：图片、文字、文件、文字……
+// 没有片段的内容（比如单独复制一张图）退回“先图片文件、再文字”两步
+fn steps(payload: &Payload) -> Vec<Segment> {
+    let steps = if payload.segments.is_empty() {
+        vec![
+            Segment {
+                html: format!(
+                    "{}{}",
+                    images_only_html(&payload.images),
+                    files_html(&payload.files)
+                ),
+                images: payload.images.clone(),
+                files: payload.files.clone(),
+                end: true,
+                ..Default::default()
+            },
+            Segment {
+                html: strip_media(&payload.html),
+                text: payload.text.clone(),
+                end: true,
+                ..Default::default()
+            },
+        ]
+    } else {
+        payload.segments.clone()
+    };
+
+    let steps: Vec<Segment> = steps
+        .into_iter()
+        .filter(|step| !step.html.trim().is_empty() || !step.text.trim().is_empty())
+        .collect();
+
+    line_breaks(steps)
+}
+
+// 换行正好落在切分点上，任何一段都不带它，目标程序也不会替我们补：
+// 行尾的文字段在结尾带上换行；图片/文件段按文件列表投放，只能再单独粘一个换行
+fn line_breaks(steps: Vec<Segment>) -> Vec<Segment> {
+    let last = steps.len().saturating_sub(1);
+    let mut planned = Vec::with_capacity(steps.len() * 2);
+
+    for (index, mut step) in steps.into_iter().enumerate() {
+        let media = !step.images.is_empty() || !step.files.is_empty();
+        if index < last && step.end {
+            if media {
+                planned.push(step);
+                planned.push(Segment {
+                    text: "\n".to_string(),
+                    ..Default::default()
+                });
+                continue;
+            }
+            step.text.push('\n');
+        }
+        planned.push(step);
+    }
+
+    planned
+}
+
 fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
-    if payload.images.is_empty() && payload.files.is_empty() && payload.text.trim().is_empty() {
+    let steps = steps(&payload);
+    if steps.is_empty() {
         return false;
     }
+    let total = steps.len();
 
     hud::status(app, "正在粘贴…");
 
@@ -539,35 +614,27 @@ fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
         return false;
     }
 
-    if !payload.images.is_empty() || !payload.files.is_empty() {
-        hud::status(app, "正在粘贴文件…");
-        let html = format!(
-            "{}{}",
-            images_only_html(&payload.images),
-            files_html(&payload.files)
-        );
-        if write_clipboard(app, &html, "", &payload.images, &payload.files).is_err() {
+    for (index, step) in steps.iter().enumerate() {
+        // 留出时间让目标程序处理上一步；中途切走了窗口就不再往别的程序里打字
+        if index > 0 {
+            sleep(STEP_GAP);
+            if foreground_pid() != target {
+                hud::status(app, "粘贴已取消");
+                return false;
+            }
+        }
+        if total > 1 {
+            hud::status(app, &format!("正在粘贴 {}/{}…", index + 1, total));
+        }
+
+        let dir = clip_dir().join(format!("step{}", index + 1));
+        if write_clipboard_in(app, &dir, &step.html, &step.text, &step.images, &step.files).is_err()
+        {
             hud::status(app, "粘贴失败：剪贴板被占用");
             return false;
         }
-        sleep(Duration::from_millis(30));
-        send_paste();
-        sleep(Duration::from_millis(300));
-
-        // 中途切走了窗口就不再往别的程序里打字
-        if foreground_pid() != target {
-            hud::status(app, "粘贴已取消");
-            return false;
-        }
-    }
-
-    if !payload.text.is_empty() {
-        if write_clipboard(app, &strip_media(&payload.html), &payload.text, &[], &[]).is_err() {
-            hud::status(app, "粘贴失败：剪贴板被占用");
-            return false;
-        }
-        hud::status(app, "正在粘贴文字…");
-        sleep(Duration::from_millis(30));
+        // 剪贴板可能还被目标程序占着，写入时已经重试过；这里只留一点缓冲
+        sleep(PASTE_SETTLE);
         send_paste();
     }
 
@@ -781,6 +848,127 @@ mod tests {
     fn text_step_drops_images_and_files() {
         let html = "<p>Hello</p><p><img src=\"data:image/png;base64,AA\"></p><p><span class=\"note-file\" data-src=\"data:application/pdf;base64,AA==\">报告.pdf</span></p><p>Bye</p>";
         assert_eq!(strip_media(html), "<p>Hello</p><p></p><p></p><p>Bye</p>");
+    }
+
+    #[test]
+    fn segments_are_pasted_in_their_order() {
+        let payload = Payload {
+            text: "全部文字".to_string(),
+            segments: vec![
+                Segment {
+                    html: "<p><img src=\"a\"></p>".to_string(),
+                    images: vec!["a".to_string()],
+                    end: true,
+                    ..Default::default()
+                },
+                Segment {
+                    html: "<p>第一段</p>".to_string(),
+                    text: "第一段".to_string(),
+                    end: true,
+                    ..Default::default()
+                },
+                Segment {
+                    html: "<p>第二段</p>".to_string(),
+                    text: "第二段".to_string(),
+                    end: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // 图片段后面单独粘一个换行，文字段自己带结尾换行，最后一段不带
+        let steps = steps(&payload);
+        assert_eq!(steps.len(), 4);
+        assert_eq!(steps[0].images, ["a"]);
+        assert!(steps[1].images.is_empty() && steps[1].text.trim().is_empty());
+        assert_eq!(steps[2].text, "第一段\n");
+        assert_eq!(steps[3].text, "第二段");
+    }
+
+    #[test]
+    fn same_line_content_gets_no_break() {
+        let payload = Payload {
+            segments: vec![
+                Segment {
+                    html: "<img src=\"a\">".to_string(),
+                    images: vec!["a".to_string()],
+                    ..Default::default()
+                },
+                Segment {
+                    html: "321321".to_string(),
+                    text: "321321".to_string(),
+                    end: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        // 同一行里的图片和文字接着粘，中间不插换行
+        let steps = steps(&payload);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].images, ["a"]);
+        assert_eq!(steps[1].text, "321321");
+    }
+
+    #[test]
+    fn last_step_has_no_trailing_break() {
+        let payload = Payload {
+            segments: vec![
+                Segment {
+                    html: "<p>甲</p>".to_string(),
+                    text: "甲".to_string(),
+                    end: true,
+                    ..Default::default()
+                },
+                Segment {
+                    html: "<p><img src=\"a\"></p>".to_string(),
+                    images: vec!["a".to_string()],
+                    end: true,
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+
+        let steps = steps(&payload);
+        assert_eq!(steps.len(), 2);
+        assert_eq!(steps[0].text, "甲\n");
+        assert_eq!(steps[1].images, ["a"]);
+    }
+
+    #[test]
+    fn empty_segments_are_skipped() {
+        let payload = Payload {
+            segments: vec![
+                Segment::default(),
+                Segment {
+                    html: "  ".to_string(),
+                    text: "\n".to_string(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        };
+        assert!(steps(&payload).is_empty());
+    }
+
+    #[test]
+    fn payload_without_segments_falls_back_to_media_then_text() {
+        let payload = Payload {
+            html: "<p>hi<img src=\"a\"></p>".to_string(),
+            text: "hi".to_string(),
+            images: vec!["a".to_string()],
+            ..Default::default()
+        };
+
+        // 两步之间补一个换行，最后一段不带结尾换行
+        let steps = steps(&payload);
+        assert_eq!(steps.len(), 3);
+        assert_eq!(steps[0].images, ["a"]);
+        assert!(steps[1].text.trim().is_empty());
+        assert_eq!(steps[2].text, "hi");
     }
 
     #[test]

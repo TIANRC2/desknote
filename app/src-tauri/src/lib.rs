@@ -210,6 +210,7 @@ fn copy_selection(
     preview: Option<String>,
     images: Vec<String>,
     files: Vec<clipboard::ClipFile>,
+    segments: Vec<deliver::Segment>,
     delete_on_paste: bool,
 ) -> Result<bool, String> {
     let payload = deliver::remember(
@@ -220,6 +221,7 @@ fn copy_selection(
             preview: preview.unwrap_or_else(|| text.clone()),
             images: images.clone(),
             files: files.clone(),
+            segments,
             ..Default::default()
         },
     );

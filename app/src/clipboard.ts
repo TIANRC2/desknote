@@ -13,12 +13,22 @@ import { loadDeleteOnPaste } from './settings'
 
 export type ClipboardFile = { name: string; file: string }
 
+// 粘贴按片段分步投放：图片一段、文字一段、文件一段……
+export type ClipboardSegment = {
+  html: string
+  text: string
+  images: string[]
+  files: ClipboardFile[]
+  end: boolean
+}
+
 export type ClipboardPayload = {
   html: string
   text: string
   preview: string
   images: string[]
   files: ClipboardFile[]
+  segments: ClipboardSegment[]
 }
 
 export function isTauri() {
@@ -32,6 +42,142 @@ export function consumePendingCut(editor: Editor) {
   const plan = pendingCut
   pendingCut = null
   if (plan) deleteCaptured(editor, plan)
+}
+
+// 纯文本里块级元素之间补换行，和编辑器的 blockSeparator 一致
+const BLOCK_TAGS = new Set([
+  'ADDRESS', 'ARTICLE', 'ASIDE', 'BLOCKQUOTE', 'DD', 'DIV', 'DL', 'DT', 'FIGURE',
+  'FOOTER', 'H1', 'H2', 'H3', 'H4', 'H5', 'H6', 'HEADER', 'LI', 'OL', 'P', 'PRE',
+  'SECTION', 'TABLE', 'TD', 'TH', 'TR', 'UL',
+])
+
+function blockText(node: Node): string {
+  if (node.nodeType === Node.TEXT_NODE) return node.textContent ?? ''
+  if (!(node instanceof HTMLElement)) return ''
+  if (node.tagName === 'IMG' || node.classList.contains('note-file')) return ''
+  if (node.tagName === 'BR') return '\n'
+  const inner = Array.from(node.childNodes, blockText).join('')
+  // 子块末尾已经有换行时不再补，避免列表后面多出一个空行
+  return BLOCK_TAGS.has(node.tagName) && !inner.endsWith('\n') ? `${inner}\n` : inner
+}
+
+function escapeText(text: string) {
+  return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;')
+}
+
+type SegmentKind = 'text' | 'image' | 'file' | 'mixed'
+
+function segmentKind(node: Node): SegmentKind {
+  if (!(node instanceof HTMLElement)) return 'text'
+  const image = node.tagName === 'IMG' || node.querySelector('img') !== null
+  const file = node.classList.contains('note-file') || node.querySelector('.note-file') !== null
+  if (!image && !file) return 'text'
+  if (image && file) return 'mixed'
+  return blockText(node).trim() ? 'mixed' : image ? 'image' : 'file'
+}
+
+function inlineKind(node: Node): SegmentKind {
+  if (!(node instanceof HTMLElement)) return 'text'
+  if (node.tagName === 'IMG') return 'image'
+  if (node.classList.contains('note-file')) return 'file'
+  if (node.querySelector('img')) return 'image'
+  if (node.querySelector('.note-file')) return 'file'
+  return 'text'
+}
+
+type Draft = ClipboardSegment & { kind: SegmentKind }
+
+function newDraft(kind: SegmentKind): Draft {
+  return { kind, html: '', text: '', images: [], files: [], end: false }
+}
+
+function addContent(run: Draft, node: Node) {
+  // 选区切在段落中间时顶层是裸文本，文本要转义后再进 HTML
+  run.html +=
+    node.nodeType === Node.TEXT_NODE
+      ? escapeText(node.textContent ?? '')
+      : (node as HTMLElement).outerHTML
+  run.text += blockText(node)
+
+  if (!(node instanceof HTMLElement)) return
+  for (const element of [node, ...Array.from(node.querySelectorAll('*'))]) {
+    if (element.tagName === 'IMG') {
+      const src = element.getAttribute('src')
+      if (isImageSource(src)) run.images.push(src)
+    } else if (element.classList.contains('note-file')) {
+      const file = element.getAttribute('data-file')
+      if (file) run.files.push({ name: element.textContent?.trim() || '文件', file })
+    }
+  }
+}
+
+function wholeRun(node: Node): Draft {
+  const run = newDraft(segmentKind(node))
+  addContent(run, node)
+  return run
+}
+
+// 一个段落内部也按类型切开：图片、文字、文件各自一步，
+// 这样目标程序只认文件列表时，图片后面的文字也不会被丢掉
+function blockRuns(node: HTMLElement): Draft[] {
+  const children = Array.from(node.childNodes)
+  const nested = Array.from(node.children).some(child => BLOCK_TAGS.has(child.tagName))
+  if (nested || !children.length) {
+    const run = wholeRun(node)
+    run.end = true
+    return [run]
+  }
+
+  const runs: Draft[] = []
+  for (const child of children) {
+    const kind = inlineKind(child)
+    let run = runs[runs.length - 1]
+    if (!run || run.kind !== kind) {
+      run = newDraft(kind)
+      runs.push(run)
+    }
+    addContent(run, child)
+  }
+
+  // 整段只有一种内容时保留段落自身的 HTML，标题、对齐等格式不丢
+  if (runs.length === 1) runs[0].html = node.outerHTML
+  runs[runs.length - 1].end = true
+  return runs
+}
+
+// 按文档顺序切成片段，粘贴时分步投放；end 表示这一段后面还有换行
+function splitSegments(holder: HTMLElement): ClipboardSegment[] {
+  const drafts: Draft[] = []
+  // 选区切在段落中间时，片段顶层是一串裸行内节点，它们属于同一行
+  let lineOpen = false
+
+  for (const node of Array.from(holder.childNodes)) {
+    const bare =
+      node.nodeType === Node.TEXT_NODE ||
+      (node instanceof HTMLElement && !BLOCK_TAGS.has(node.tagName))
+    if (bare) {
+      const text = blockText(node)
+      if (node.nodeType !== Node.TEXT_NODE || text.trim()) {
+        drafts.push(wholeRun(node))
+        lineOpen = true
+      }
+      continue
+    }
+    if (lineOpen) {
+      drafts[drafts.length - 1].end = true
+      lineOpen = false
+    }
+    drafts.push(...blockRuns(node as HTMLElement))
+  }
+  if (lineOpen) drafts[drafts.length - 1].end = true
+
+  return drafts.map(({ html, text, images, files, end }) => ({
+    html,
+    text: text.replace(/\n+$/, ''),
+    images,
+    files,
+    end,
+  }))
 }
 
 export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
@@ -122,7 +268,14 @@ export function getSelectionPayload(editor: Editor): ClipboardPayload | null {
 
   const text = texts.filter(Boolean).join('\n')
   if (!holder.childNodes.length) return null
-  return { html: holder.innerHTML, text, preview: preview.join('').trim() || text, images, files }
+  return {
+    html: holder.innerHTML,
+    text,
+    preview: preview.join('').trim() || text,
+    images,
+    files,
+    segments: splitSegments(holder),
+  }
 }
 
 // 复制单张图片：走和“选中图片复制”同一条路，桌面程序拿到的是临时文件 + HTML
@@ -134,6 +287,7 @@ export async function copyImage(src: string): Promise<void> {
       preview: '图片1',
       images: [src],
       files: [],
+      segments: [],
       deleteOnPaste: false,
     })
     return

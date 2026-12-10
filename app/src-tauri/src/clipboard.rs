@@ -68,21 +68,32 @@ pub fn write_clipboard(
     images: &[String],
     files: &[ClipFile],
 ) -> Result<bool, String> {
-    let dir = clip_dir();
+    write_clipboard_in(app, &clip_dir(), html, text, images, files)
+}
+
+// 分步粘贴每步用独立目录：后一步不能覆盖前一步目标程序可能还在读取的临时文件
+pub(crate) fn write_clipboard_in(
+    app: &AppHandle,
+    dir: &Path,
+    html: &str,
+    text: &str,
+    images: &[String],
+    files: &[ClipFile],
+) -> Result<bool, String> {
     // 纯文字那一步不能清空目录：上一步刚投出去的文件可能还在被目标程序读取
     let prepared = if images.is_empty() && files.is_empty() {
         false
     } else {
-        let _ = fs::remove_dir_all(&dir);
-        fs::create_dir_all(&dir).is_ok()
+        let _ = fs::remove_dir_all(dir);
+        fs::create_dir_all(dir).is_ok()
     };
     let image_paths = if prepared {
-        write_images(app, images, &dir)
+        write_images(app, images, dir)
     } else {
         vec![None; images.len()]
     };
     let file_paths = if prepared {
-        write_files(app, files, &dir)
+        write_files(app, files, dir)
     } else {
         Vec::new()
     };
@@ -101,8 +112,6 @@ fn write_formats(
     file_paths: &[PathBuf],
 ) -> Result<(), String> {
     let _guard = io_lock();
-    // 桌面程序（QQ/Word/WPS）只认 CF_HTML 里的 file:// 图片，base64 data URI 会被丢掉
-    let html_payload = build_html_payload(&localize_images(html, images, image_paths));
     let text = text.replace("\r\n", "\n").replace('\n', "\r\n");
     let paths: Vec<PathBuf> = image_paths
         .iter()
@@ -123,8 +132,13 @@ fn write_formats(
                 set_bytes(CF_UNICODETEXT, &utf16_bytes(&text))?;
             }
 
-            let format = register_format("HTML Format")?;
-            set_bytes(format, html_payload.as_bytes())?;
+            // 只投换行（分步粘贴的段间分隔）时不能挂空的 HTML，否则认 HTML 的程序会把它当整次粘贴
+            if !html.trim().is_empty() {
+                // 桌面程序（QQ/Word/WPS）只认 CF_HTML 里的 file:// 图片，base64 data URI 会被丢掉
+                let html_payload = build_html_payload(&localize_images(html, images, image_paths));
+                let format = register_format("HTML Format")?;
+                set_bytes(format, html_payload.as_bytes())?;
+            }
             Ok(())
         })();
 
@@ -137,7 +151,7 @@ fn write_formats(
     }
 }
 
-fn clip_dir() -> PathBuf {
+pub(crate) fn clip_dir() -> PathBuf {
     std::env::temp_dir().join("desknote-clip")
 }
 
