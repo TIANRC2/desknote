@@ -6,7 +6,7 @@
 
 > 面向 Windows 的轻量内容暂存便笺：把说明文字、截图和文件整理在一处，选好后一次复制，再投进聊天窗口、工单或 harness。目标窗口只需要一个输入框，不必在里面存草稿。
 
-[![版本](https://img.shields.io/badge/version-0.4.17-blue.svg)](app/package.json)
+[![版本](https://img.shields.io/badge/version-0.4.18-blue.svg)](app/package.json)
 [![平台](https://img.shields.io/badge/platform-Windows-0078D6.svg)](#运行要求)
 [![技术栈](https://img.shields.io/badge/stack-Tauri%202%20%7C%20React%2019%20%7C%20Rust-888.svg)](#项目结构)
 
