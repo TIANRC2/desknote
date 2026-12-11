@@ -780,6 +780,16 @@ input {
   gap: 8px;
 }
 
+.settings-select {
+  color: var(--ink);
+  font: inherit;
+  font-size: 13px;
+  padding: 6px 10px;
+  border: 1px solid rgba(0, 0, 0, 0.1);
+  border-radius: 8px;
+  background: rgba(255, 255, 255, 0.75);
+}
+
 .settings-note {
   margin: 8px 4px 0;
   font-size: 11.5px;

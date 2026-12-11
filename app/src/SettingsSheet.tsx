@@ -13,6 +13,7 @@ import {
   loadCacheDir,
   loadCloseBehavior,
   loadDeleteOnPaste,
+  loadReferenceAttachments,
   loadSaveDir,
   saveAutoAddFile,
   saveAutoAddImage,
@@ -20,6 +21,7 @@ import {
   saveCacheDir,
   saveCloseBehavior,
   saveDeleteOnPaste,
+  saveReferenceAttachments,
   saveSaveDir,
 } from './settings'
 import type { CloseBehavior } from './settings'
@@ -65,6 +67,7 @@ export function SettingsSheet({
   const [autoAddFile, setAutoAddFile] = useState(loadAutoAddFile)
   const [deleteOnPaste, setDeleteOnPaste] = useState(loadDeleteOnPaste)
   const [saveDir, setSaveDir] = useState(loadSaveDir)
+  const [referenceAttachments, setReferenceAttachments] = useState(loadReferenceAttachments)
   const [dirError, setDirError] = useState('')
   const [cacheDir, setCacheDir] = useState(loadCacheDir)
   const [cachePath, setCachePath] = useState('')
@@ -92,6 +95,7 @@ export function SettingsSheet({
     setAutoAddFile(loadAutoAddFile())
     setDeleteOnPaste(loadDeleteOnPaste())
     setSaveDir(loadSaveDir())
+    setReferenceAttachments(loadReferenceAttachments())
     setDirError('')
 
     const savedCacheDir = loadCacheDir()
@@ -360,7 +364,7 @@ export function SettingsSheet({
           </div>
           <p className="settings-note">
             按 Ctrl+V 粘贴（在便笺里或其他应用都算），或从剪贴板历史里选中这条内容后，对应条目会自动从便笺移除。
-            超过 1 GB 的文件不会自动添加。
+            单独保存模式下，超过 1 GB 的文件不会自动添加。
           </p>
         </section>
 
@@ -408,6 +412,24 @@ export function SettingsSheet({
                 </Button>
               </div>
             </div>
+
+            <label className="settings-row">
+              <span className="settings-label">附件保存方式</span>
+              <select
+                className="settings-select"
+                data-lg-no-drag
+                disabled={!isTauri()}
+                value={referenceAttachments ? 'reference' : 'copy'}
+                onChange={event => {
+                  const next = event.currentTarget.value === 'reference'
+                  setReferenceAttachments(next)
+                  saveReferenceAttachments(next)
+                }}
+              >
+                <option value="copy">单独保存</option>
+                <option value="reference">引用原文件</option>
+              </select>
+            </label>
 
             <div className="settings-row">
               <span className="settings-label">

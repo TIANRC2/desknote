@@ -5,6 +5,16 @@ use serde_json::{Map, Value};
 use tauri::{AppHandle, Manager};
 
 const SETTINGS_FILE: &str = "settings.json";
+const ATTACHMENT_MODE: &str = "desknote.attachmentMode";
+
+pub fn reference_attachments(app: &AppHandle) -> bool {
+    path(app)
+        .and_then(|path| read(&path))
+        .ok()
+        .is_some_and(|settings| {
+            settings.get(ATTACHMENT_MODE).and_then(Value::as_str) == Some("reference")
+        })
+}
 
 // 设置以前只存 localStorage，但 WebView2 的 leveldb 在退出时会被写坏，
 // 每次启动都整段丢弃；在应用数据目录再留一份 JSON 作为真正的存储。

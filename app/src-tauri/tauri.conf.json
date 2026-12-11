@@ -20,7 +20,7 @@
         "center": true,
         "resizable": true,
         "fullscreen": false,
-        "dragDropEnabled": false,
+        "dragDropEnabled": true,
         "additionalBrowserArgs": "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update"
       }
     ],

@@ -43,7 +43,7 @@ struct DropFiles {
     f_wide: i32,
 }
 
-// 非图片附件：file 是应用附件缓存里的内容键，复制时按 name 复制到临时目录
+// 文件卡片：file 是缓存内容键或原文件引用 ID
 #[derive(Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ClipFile {
     pub name: String,
@@ -81,7 +81,9 @@ pub(crate) fn write_clipboard_in(
     files: &[ClipFile],
 ) -> Result<bool, String> {
     // 纯文字那一步不能清空目录：上一步刚投出去的文件可能还在被目标程序读取
-    let prepared = if images.is_empty() && files.is_empty() {
+    let needs_temp =
+        !images.is_empty() || files.iter().any(|file| !attachments::is_link(&file.file));
+    let prepared = if !needs_temp {
         false
     } else {
         let _ = fs::remove_dir_all(dir);
@@ -92,11 +94,7 @@ pub(crate) fn write_clipboard_in(
     } else {
         vec![None; images.len()]
     };
-    let file_paths = if prepared {
-        write_files(app, files, dir)
-    } else {
-        Vec::new()
-    };
+    let file_paths = write_files(app, files, prepared.then_some(dir));
 
     // 缓存里的附件可能已经不在了；没写全就不能让剪切删掉原内容
     let complete = image_paths.iter().all(Option::is_some) && file_paths.len() == files.len();
@@ -196,11 +194,15 @@ fn image_ext(mime: &str) -> &'static str {
     }
 }
 
-// 附件按原文件名复制到临时目录；同一个名字出现多次时自动加序号
-fn write_files(app: &AppHandle, files: &[ClipFile], dir: &Path) -> Vec<PathBuf> {
+// 引用附件直接传原路径，缓存附件按原文件名生成临时副本。
+fn write_files(app: &AppHandle, files: &[ClipFile], dir: Option<&Path>) -> Vec<PathBuf> {
     files
         .iter()
         .filter_map(|file| {
+            if attachments::is_link(&file.file) {
+                return attachments::resolve_link(app, &file.file);
+            }
+            let dir = dir?;
             let source = attachments::resolve(app, &file.file)?;
             let path = unique_path(dir, &file.name);
             fs::copy(source, &path).ok()?;

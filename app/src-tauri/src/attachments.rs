@@ -16,11 +16,14 @@ const INDEX_FILE: &str = "attachments.json";
 // 便笺里的图片引用：attachment://<内容键>，显示时换成自定义协议地址
 pub const REF_PREFIX: &str = "attachment://";
 const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
+const LINK_PREFIX: &str = "link-";
 
 // 便笺路径 -> 这篇便笺里每个附件的引用次数；全局引用数由所有便笺相加得到
 #[derive(Default, Serialize, Deserialize)]
 struct Index {
     notes: BTreeMap<String, BTreeMap<String, u32>>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    links: BTreeMap<String, PathBuf>,
 }
 
 pub struct Store {
@@ -409,7 +412,7 @@ fn same_file(a: &Path, b: &Path, len: u64) -> bool {
     true
 }
 
-fn file_mime(path: &Path) -> &'static str {
+pub fn file_mime(path: &Path) -> &'static str {
     let mut head = [0; 1024];
     let read = fs::File::open(path)
         .and_then(|mut file| file.read(&mut head))
@@ -453,6 +456,59 @@ fn remember_file(
     if files.len() > CACHED_FILES {
         files.remove(0);
     }
+}
+
+pub fn is_link(file: &str) -> bool {
+    file.strip_prefix(LINK_PREFIX).is_some_and(valid_key)
+}
+
+pub fn resolve_link(app: &AppHandle, file: &str) -> Option<PathBuf> {
+    let path = app
+        .state::<Store>()
+        .index
+        .lock()
+        .unwrap()
+        .links
+        .get(file)?
+        .clone();
+    path.is_file().then_some(path)
+}
+
+pub fn link_file(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
+    let store = app.state::<Store>();
+    let mut index = store.index.lock().unwrap();
+    let key = register_link(&mut index, &index_path(app)?, path)?;
+    Ok(StoredFile {
+        key,
+        mime: "application/octet-stream",
+    })
+}
+
+fn register_link(index: &mut Index, index_path: &Path, path: &Path) -> Result<String, String> {
+    if !path.is_absolute() || !path.is_file() {
+        return Err("找不到原文件".to_string());
+    }
+
+    let base = format!(
+        "{LINK_PREFIX}{}",
+        content_hash(path.as_os_str().as_encoded_bytes())
+    );
+    let mut key = base.clone();
+    let mut suffix = 1;
+    while let Some(existing) = index.links.get(&key) {
+        if existing == path {
+            return Ok(key);
+        }
+        key = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+
+    index.links.insert(key.clone(), path.to_path_buf());
+    if let Err(error) = save_json(index_path, index) {
+        index.links.remove(&key);
+        return Err(error);
+    }
+    Ok(key)
 }
 
 pub fn resolve(app: &AppHandle, file: &str) -> Option<PathBuf> {
@@ -791,6 +847,26 @@ mod tests {
         let second = import_in(&dir, b"same").unwrap();
         assert_eq!(first, second);
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn original_path_is_persisted_without_copying_the_file() {
+        let dir = temp_dir("link");
+        let source = dir.join("报告.pdf");
+        fs::write(&source, b"original").unwrap();
+        let registry = dir.join("attachments.json");
+        let mut index = Index::default();
+        let key = register_link(&mut index, &registry, &source).unwrap();
+
+        assert!(is_link(&key));
+        assert!(!valid_key(&key));
+        assert_eq!(register_link(&mut index, &registry, &source).unwrap(), key);
+        let loaded: Index = serde_json::from_slice(&fs::read(registry).unwrap()).unwrap();
+        assert_eq!(loaded.links.get(&key), Some(&source));
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        assert_eq!(cleanup_in(&dir, &BTreeSet::new(), None), 0);
+        assert_eq!(fs::read(&source).unwrap(), b"original");
         let _ = fs::remove_dir_all(&dir);
     }
 

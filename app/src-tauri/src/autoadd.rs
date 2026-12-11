@@ -23,9 +23,9 @@ const CF_DIBV5: u32 = 17;
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 // 和便笺里粘贴文件的限制一致，太大的文件不复制进缓存
-const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
+pub const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
 // 图片要整份解码显示，超过这个大小的按普通文件收
-const IMAGE_LIMIT: u64 = 50 * 1024 * 1024;
+pub const IMAGE_LIMIT: u64 = 50 * 1024 * 1024;
 
 static ENABLED_IMAGE: AtomicBool = AtomicBool::new(true);
 static ENABLED_TEXT: AtomicBool = AtomicBool::new(true);
@@ -92,7 +92,7 @@ pub fn poll(app: &AppHandle) {
     let history = crate::deliver::take_history();
     let Some(label) = target(app) else { return };
     // 文件条目先发出去，导入缓存留给后台线程
-    let mut file_queue: Option<Vec<(PathBuf, u64)>> = None;
+    let mut file_queue = None;
     let mut file_names: Vec<String> = Vec::new();
 
     let (kind, value, hash) = match content {
@@ -194,7 +194,8 @@ pub fn poll(app: &AppHandle) {
             if duplicate(&label, hash) {
                 return;
             }
-            let files = importable(&paths);
+            let reference = crate::settings::reference_attachments(app);
+            let files = importable(&paths, reference);
             if files.is_empty() {
                 return;
             }
@@ -208,12 +209,11 @@ pub fn poll(app: &AppHandle) {
             )
             .to_string();
             file_names = files.iter().map(|(_, name, _, _)| name.clone()).collect();
-            file_queue = Some(
-                files
-                    .into_iter()
-                    .map(|(path, _, size, _)| (path, size))
-                    .collect(),
-            );
+            let paths: Vec<_> = files
+                .into_iter()
+                .map(|(path, _, size, _)| (path, size))
+                .collect();
+            file_queue = Some((paths, reference));
             ("file", value, hash)
         }
     };
@@ -227,11 +227,11 @@ pub fn poll(app: &AppHandle) {
         log::error!("自动添加发送失败: {error}");
         return;
     }
-    let queued = file_queue.map(|paths| (label.clone(), paths));
+    let queued = file_queue.map(|(paths, reference)| (label.clone(), paths, reference));
     remember(id, hash, sequence, label, file_names);
-    if let Some((label, paths)) = queued {
+    if let Some((label, paths, reference)) = queued {
         let app = app.clone();
-        std::thread::spawn(move || import_files(&app, &label, id, &paths));
+        std::thread::spawn(move || import_files(&app, &label, id, &paths, reference));
     }
 }
 
@@ -504,13 +504,29 @@ fn decode_dropfiles(bytes: &[u8]) -> Option<Vec<PathBuf>> {
     (!paths.is_empty()).then_some(paths)
 }
 
-// 只收能放进便笺的普通文件，返回（路径、文件名、大小、修改时间毫秒）
-fn importable(paths: &[PathBuf]) -> Vec<(PathBuf, String, u64, u64)> {
+// 核对当前系统剪贴板中的路径对应本次粘贴事件观察到的文件。
+pub fn clipboard_file_paths(names: &[String]) -> Option<Vec<PathBuf>> {
+    let Content::Files(paths) = clipboard_content()? else {
+        return None;
+    };
+    if paths.len() != names.len()
+        || paths.iter().zip(names).any(|(path, name)| {
+            path.file_name()
+                .is_none_or(|filename| filename != std::ffi::OsStr::new(name))
+        })
+    {
+        return None;
+    }
+    Some(paths)
+}
+
+// 只收能放进便笺的普通文件，返回（路径、文件名、大小、修改时间毫秒）。
+fn importable(paths: &[PathBuf], reference: bool) -> Vec<(PathBuf, String, u64, u64)> {
     paths
         .iter()
         .filter_map(|path| {
             let meta = fs::metadata(path).ok()?;
-            if !meta.is_file() || meta.len() > FILE_LIMIT {
+            if !meta.is_file() || (!reference && meta.len() > FILE_LIMIT) {
                 return None;
             }
             let name = path
@@ -529,31 +545,34 @@ fn importable(paths: &[PathBuf]) -> Vec<(PathBuf, String, u64, u64)> {
 }
 
 // 后台导入文件；完成后按 id 回填前端先占位的条目，图片文件会被换成图片
-fn import_files(app: &AppHandle, label: &str, id: u64, paths: &[(PathBuf, u64)]) {
+fn import_files(app: &AppHandle, label: &str, id: u64, paths: &[(PathBuf, u64)], reference: bool) {
+    let store = if reference {
+        attachments::link_file
+    } else {
+        attachments::import_path
+    };
     let files: Vec<serde_json::Value> = paths
         .iter()
         .enumerate()
-        .map(
-            |(index, (path, size))| match attachments::import_path(app, path) {
-                Ok(stored) if stored.mime.starts_with("image/") && *size <= IMAGE_LIMIT => {
-                    serde_json::json!({
-                        "index": index,
-                        "type": "image",
-                        "src": attachments::reference(&stored.key),
-                    })
-                }
-                Ok(stored) => serde_json::json!({
+        .map(|(index, (path, size))| match store(app, path) {
+            Ok(stored) if stored.mime.starts_with("image/") && *size <= IMAGE_LIMIT => {
+                serde_json::json!({
                     "index": index,
-                    "type": "file",
-                    "file": stored.key,
-                    "mime": stored.mime,
-                }),
-                Err(error) => {
-                    log::error!("自动添加文件保存失败: {error}");
-                    serde_json::json!({ "index": index, "failed": true })
-                }
-            },
-        )
+                    "type": "image",
+                    "src": attachments::reference(&stored.key),
+                })
+            }
+            Ok(stored) => serde_json::json!({
+                "index": index,
+                "type": "file",
+                "file": stored.key,
+                "mime": stored.mime,
+            }),
+            Err(error) => {
+                log::error!("自动添加文件保存失败: {error}");
+                serde_json::json!({ "index": index, "failed": true })
+            }
+        })
         .collect();
     let ready = serde_json::json!({ "id": id, "files": files });
     if let Err(error) = app.emit_to(label, "desknote-autoadd-files", ready) {

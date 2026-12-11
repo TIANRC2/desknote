@@ -6,6 +6,7 @@ export type CloseBehavior = 'background' | 'quit'
 const CLOSE_KEY = 'desknote.closeBehavior'
 const SAVE_DIR_KEY = 'desknote.saveDir'
 const CACHE_DIR_KEY = 'desknote.cacheDir'
+const ATTACHMENT_MODE_KEY = 'desknote.attachmentMode'
 const AUTO_ADD_IMAGE_KEY = 'desknote.autoAddImage'
 const AUTO_ADD_TEXT_KEY = 'desknote.autoAddText'
 const AUTO_ADD_FILE_KEY = 'desknote.autoAddFile'
@@ -117,6 +118,15 @@ export function loadSaveDir(): string {
 export function saveSaveDir(value: string) {
   if (value) localStorage.setItem(SAVE_DIR_KEY, value)
   else localStorage.removeItem(SAVE_DIR_KEY)
+  persistSettings()
+}
+
+export function loadReferenceAttachments(): boolean {
+  return localStorage.getItem(ATTACHMENT_MODE_KEY) === 'reference'
+}
+
+export function saveReferenceAttachments(value: boolean) {
+  localStorage.setItem(ATTACHMENT_MODE_KEY, value ? 'reference' : 'copy')
   persistSettings()
 }
 

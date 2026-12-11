@@ -30,9 +30,11 @@ import type { SelectionInfo } from './editor-utils'
 import { attachmentRef, fileToDataUrl, imageSrc, isImageFile } from './image'
 import { findFile, rememberFile } from './file-cache'
 import type { StoredFileRef } from './file-cache'
+import { loadReferenceAttachments } from './settings'
 import { consumePendingCut, copyImage, copySelection, cutSelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
-import { listen } from '@tauri-apps/api/event'
+import { listen, TauriEvent } from '@tauri-apps/api/event'
+import { getCurrentWebview } from '@tauri-apps/api/webview'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 
 type Props = {
@@ -165,12 +167,17 @@ export function Editor({
   onSelectionRef.current = onSelection
   onFocusChangeRef.current = onFocusChange
 
-  const insertFiles = useCallback(async (files: File[]) => {
+  const insertFiles = useCallback((files: (File | string)[]) => {
     const editor = editorRef.current
     if (!editor || !files.length) return
-    // 附件会复制进应用附件目录，大文件走分块导入
+    const reference = isTauri() && loadReferenceAttachments()
+    if (reference && files.some(file => typeof file !== 'string' && !isImageFile(file))) {
+      window.alert('没有可引用的原文件路径，请从文件资源管理器拖入。')
+      return
+    }
+    // 有文件路径时让后端处理；只拿到文件内容时再走分块导入。
     const accepted = files.filter(file =>
-      file.size <= (isImageFile(file) ? IMAGE_LIMIT : FILE_LIMIT),
+      typeof file === 'string' || file.size <= (isImageFile(file) ? IMAGE_LIMIT : FILE_LIMIT),
     )
     if (accepted.length < files.length) {
       window.alert('图片最大 50 MB，其他文件最大 1 GB')
@@ -187,8 +194,8 @@ export function Editor({
         accepted.map((file, index) => ({
           type: 'file',
           attrs: {
-            name: file.name || '文件',
-            size: file.size,
+            name: (typeof file === 'string' ? file.split(/[\\/]/).pop() : file.name) || '文件',
+            size: typeof file === 'string' ? 0 : file.size,
             file: tokens[index],
           },
         })),
@@ -225,7 +232,9 @@ export function Editor({
         tr.setNodeMarkup(pos, undefined, {
           ...node.attrs,
           file: stored.file,
+          name: stored.name,
           mime: stored.mime,
+          size: stored.size,
         })
       }
       current.view.dispatch(tr)
@@ -239,8 +248,20 @@ export function Editor({
       if (node) current.view.dispatch(current.state.tr.delete(pos, pos + node.nodeSize))
     }
 
+    const fail = (token: string, error: unknown) => {
+      console.error('import attachment failed', error)
+      remove(token)
+      window.alert(`附件导入失败：${String(error)}`)
+    }
+
     for (const [index, file] of accepted.entries()) {
       const token = tokens[index]
+      if (typeof file === 'string') {
+        void invoke<StoredFileRef>('import_local_attachment', { path: file, reference })
+          .then(stored => fill(token, stored))
+          .catch(error => fail(token, error))
+        continue
+      }
       const image = isImageFile(file)
       // 同样的文件已经导入过就直接复用，不再读一遍内容
       const cached = findFile(file.name, file.size, file.lastModified)
@@ -272,11 +293,7 @@ export function Editor({
           rememberFile(file.name, file.size, file.lastModified, stored)
           fill(token, stored)
         })
-        .catch((error: unknown) => {
-          console.error('import attachment failed', error)
-          remove(token)
-          window.alert(`附件导入失败：${String(error)}`)
-        })
+        .catch(error => fail(token, error))
     }
   }, [])
 
@@ -298,41 +315,47 @@ export function Editor({
               }
             }
           }
-          // 便笺里的粘贴（Ctrl+V 或右键菜单）都通知后端消费对应的自动添加条目
-          if (isTauri()) {
+          const desktop = isTauri()
+          const names = files.map(file => file.name)
+          // 便笺里的粘贴会消费对应的自动添加条目。
+          if (desktop) {
             void invoke('note_pasted', { text: data.getData('text/plain') }).catch(() => {})
-            const image = files.find(isImageFile)
-            if (image) {
-              void fileToDataUrl(image)
-                .then(dataUrl => invoke('note_pasted_image', { data: dataUrl }))
-                .catch(() => {})
-            }
-            // 右键菜单粘贴没有键盘钩子：文件条目按文件名消费，其余退回按剪贴板匹配
-            void invoke('note_pasted_files', { names: files.map(file => file.name) }).catch(
-              () => {},
-            )
+            void invoke('note_pasted_files', { names }).catch(() => {})
           }
           if (!files.length) return false
           event.preventDefault()
-          // 剪贴板还是本应用刚复制的内容：插回原始 HTML，排版和附件引用都不丢；
-          // 从资源管理器等处拷来的文件没有历史，仍按文件导入
-          void invoke<ClipboardPayload | null>('paste_payload')
-            .then(payload => {
-              const ed = editorRef.current
-              if (payload?.html && ed) {
-                ed.chain().focus().insertContent(payload.html).run()
-              } else {
-                void insertFiles(files)
+
+          const pasteFiles = async () => {
+            if (desktop) {
+              const payload = await invoke<ClipboardPayload | null>('paste_payload').catch(() => null)
+              if (payload?.html) {
+                editorRef.current?.chain().focus().insertContent(payload.html).run()
+                return
               }
-            })
-            .catch(() => void insertFiles(files))
+              if (loadReferenceAttachments()) {
+                const paths = await invoke<string[] | null>('clipboard_file_paths', { names })
+                if (paths?.length) {
+                  insertFiles(paths)
+                  return
+                }
+              }
+              const image = files.find(file => isImageFile(file) && file.size <= IMAGE_LIMIT)
+              if (image) {
+                void fileToDataUrl(image)
+                  .then(dataUrl => invoke('note_pasted_image', { data: dataUrl }))
+                  .catch(() => {})
+              }
+            }
+            insertFiles(files)
+          }
+          void pasteFiles().catch(error => window.alert(`附件导入失败：${String(error)}`))
           return true
         },
         handleDrop(_view, event) {
           const files = Array.from(event.dataTransfer?.files ?? [])
           if (!files.length) return false
           event.preventDefault()
-          void insertFiles(files)
+          insertFiles(files)
           return true
         },
       },
@@ -352,6 +375,32 @@ export function Editor({
     },
     [],
   )
+
+  useEffect(() => {
+    if (!editor || !isTauri()) return
+    let disposed = false
+    let stop: (() => void) | undefined
+    void getCurrentWebview()
+      .listen<{ paths: string[]; position: { x: number; y: number } }>(
+        TauriEvent.DRAG_DROP,
+        ({ payload }) => {
+          if (disposed) return
+          const { x, y } = payload.position
+          const scale = window.devicePixelRatio
+          const target = document.elementFromPoint(x / scale, y / scale)
+          if (target && scrollRef.current?.contains(target)) insertFiles(payload.paths)
+        },
+      )
+      .then(unlisten => {
+        if (disposed) unlisten()
+        else stop = unlisten
+      })
+      .catch(error => console.error('listen for file drop failed', error))
+    return () => {
+      disposed = true
+      stop?.()
+    }
+  }, [editor, insertFiles])
 
   useEffect(() => {
     editorRef.current = editor

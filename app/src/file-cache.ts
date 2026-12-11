@@ -20,6 +20,7 @@ export function rememberFile(
   modified: number,
   stored: StoredFileRef,
 ) {
+  if (stored.type === 'file' && stored.file.startsWith('link-')) return
   const key = keyOf(name, size, modified)
   cache.delete(key)
   cache.set(key, stored)

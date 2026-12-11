@@ -226,6 +226,9 @@ fn copy_selection(
         },
     );
     let complete = clipboard::copy_selection(&app, html, text, images, files)?;
+    if !complete {
+        hud::status(&app, "有附件不可用，未完整复制");
+    }
     // 图片或附件没写全时粘贴出去的并不完整，不能删原文
     deliver::set_pending_delete(
         delete_on_paste && complete,
@@ -262,15 +265,69 @@ fn abort_upload(id: u64) {
     attachments::abort_upload(id)
 }
 
-// 缓存文件按内容哈希命名、没有扩展名，先按原文件名复制到临时目录再交给系统
+#[tauri::command(async)]
+fn import_local_attachment(
+    app: tauri::AppHandle,
+    path: PathBuf,
+    reference: bool,
+) -> Result<serde_json::Value, String> {
+    if !path.is_absolute() {
+        return Err("附件需要本地文件路径".to_string());
+    }
+    let meta = std::fs::metadata(&path).map_err(|error| error.to_string())?;
+    if !meta.is_file() {
+        return Err("只能添加文件".to_string());
+    }
+    let size = meta.len();
+    if !reference {
+        if size > autoadd::FILE_LIMIT {
+            return Err("单独保存的附件最大 1 GB".to_string());
+        }
+        if size > autoadd::IMAGE_LIMIT && attachments::file_mime(&path).starts_with("image/") {
+            return Err("单独保存的图片最大 50 MB".to_string());
+        }
+    }
+    let stored = if reference {
+        attachments::link_file(&app, &path)?
+    } else {
+        attachments::import_path(&app, &path)?
+    };
+    if stored.mime.starts_with("image/") && size <= autoadd::IMAGE_LIMIT {
+        return Ok(
+            serde_json::json!({ "type": "image", "src": attachments::reference(&stored.key) }),
+        );
+    }
+    let name = path
+        .file_name()
+        .ok_or_else(|| "无法获取文件名".to_string())?;
+    Ok(serde_json::json!({
+        "type": "file",
+        "file": stored.key,
+        "name": name.to_string_lossy(),
+        "mime": stored.mime,
+        "size": size,
+    }))
+}
+
+#[tauri::command]
+fn clipboard_file_paths(names: Vec<String>) -> Option<Vec<PathBuf>> {
+    autoadd::clipboard_file_paths(&names)
+}
+
 #[tauri::command(async)]
 fn open_attachment(app: tauri::AppHandle, file: String, name: String) -> Result<(), String> {
-    let source =
-        attachments::resolve(&app, &file).ok_or_else(|| "附件不存在或已被清理".to_string())?;
-    let dir = std::env::temp_dir().join("desknote-open").join(&file);
-    std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
-    let target = dir.join(clipboard::safe_file_name(&name));
-    std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+    let target = if attachments::is_link(&file) {
+        attachments::resolve_link(&app, &file).ok_or_else(|| "找不到原文件".to_string())?
+    } else {
+        // 缓存文件以内容键命名，临时副本保留扩展名以便系统选择默认应用。
+        let source =
+            attachments::resolve(&app, &file).ok_or_else(|| "附件不存在或已被清理".to_string())?;
+        let dir = std::env::temp_dir().join("desknote-open").join(&file);
+        std::fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+        let target = dir.join(clipboard::safe_file_name(&name));
+        std::fs::copy(&source, &target).map_err(|error| error.to_string())?;
+        target
+    };
 
     let target = HSTRING::from(target.as_os_str());
     // ShellExecuteW 的返回值大于 32 才算打开成功
@@ -638,6 +695,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             copy_selection,
             import_attachment,
+            import_local_attachment,
+            clipboard_file_paths,
             begin_upload,
             append_upload,
             finish_upload,

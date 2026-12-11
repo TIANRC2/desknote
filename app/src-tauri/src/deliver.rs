@@ -264,14 +264,18 @@ pub fn paste_from_stash(app: &AppHandle, id: u64) -> Result<(), String> {
         }
 
         // 找不到原窗口就至少放进系统剪贴板，让用户自己 Ctrl+V
-        write_clipboard(
+        let complete = write_clipboard(
             app,
             &payload.html,
             &payload.text,
             &payload.images,
             &payload.files,
-        )
-        .map_err(|error| error.to_string())?;
+        )?;
+        if !complete {
+            let error = "有附件不可用，未完整复制";
+            hud::status(app, error);
+            return Err(error.to_string());
+        }
         hud::status(app, "已复制到剪贴板");
         Ok(())
     })();
@@ -651,10 +655,16 @@ fn deliver(app: &AppHandle, payload: Payload, target: u32) -> bool {
         }
 
         let dir = clip_dir().join(format!("step{}", index + 1));
-        if write_clipboard_in(app, &dir, &step.html, &step.text, &step.images, &step.files).is_err()
-        {
-            hud::status(app, "粘贴失败：剪贴板被占用");
-            return false;
+        match write_clipboard_in(app, &dir, &step.html, &step.text, &step.images, &step.files) {
+            Ok(true) => {}
+            Ok(false) => {
+                hud::status(app, "粘贴失败：有附件不可用");
+                return false;
+            }
+            Err(_) => {
+                hud::status(app, "粘贴失败：剪贴板被占用");
+                return false;
+            }
         }
         // 剪贴板可能还被目标程序占着，写入时已经重试过；这里只留一点缓冲
         sleep(PASTE_SETTLE);
