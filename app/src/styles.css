@@ -214,22 +214,22 @@ input {
   margin-bottom: 0;
 }
 
-/* 换行标记：低对比、不抢正文；装饰不进保存的 HTML */
-.ProseMirror .line-mark,
-.ProseMirror .hard-break::before {
-  color: var(--ink-3);
-  font-size: 0.62em;
-  line-height: 1;
-  padding: 0 0.18em;
-  vertical-align: 0.08em;
-  opacity: 0.55;
-  user-select: none;
-  pointer-events: none;
-}
-
+/* 换行标记：低对比、不抢正文；装饰不进保存的 HTML。
+   零宽内联块 + 字形溢出：行满时标记也留在本行，画进右侧留白，不会被折到下一行 */
 .ProseMirror .line-mark::before,
 .ProseMirror .hard-break::before {
   content: '↵';
+  display: inline-block;
+  width: 0;
+  overflow: visible;
+  color: var(--ink-3);
+  font-size: 0.62em;
+  line-height: 1;
+  vertical-align: 0.08em;
+  transform: translateX(0.18em);
+  opacity: 0.55;
+  user-select: none;
+  pointer-events: none;
 }
 
 /* 行尾 widget 会让 PM 在段末补一个 <br>，它落在选区里时浏览器会画成一条竖条；
