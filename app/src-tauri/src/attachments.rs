@@ -1,8 +1,10 @@
-use std::collections::{BTreeMap, BTreeSet};
+use base64::Engine;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::fs;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, SystemTime};
 
 use serde::{Deserialize, Serialize};
@@ -13,6 +15,7 @@ const FILES_DIR: &str = "files";
 const INDEX_FILE: &str = "attachments.json";
 // 便笺里的图片引用：attachment://<内容键>，显示时换成自定义协议地址
 pub const REF_PREFIX: &str = "attachment://";
+const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 
 // 便笺路径 -> 这篇便笺里每个附件的引用次数；全局引用数由所有便笺相加得到
 #[derive(Default, Serialize, Deserialize)]
@@ -80,6 +83,10 @@ pub fn set_dir(app: &AppHandle, dir: Option<&str>) -> Result<String, String> {
 
     let store = app.state::<Store>();
     let mut current = store.cache_dir.lock().unwrap();
+    // 导入中的文件写在开始时的缓存目录里，迁移会把它留在旧目录
+    if !UPLOADS.lock().unwrap().is_empty() || IMPORTING.load(Ordering::Relaxed) > 0 {
+        return Err("有文件正在导入，稍后再切换缓存目录".to_string());
+    }
     if same_dir(&current, &target) {
         return Ok(target.to_string_lossy().into_owned());
     }
@@ -185,6 +192,94 @@ pub fn import_bytes(app: &AppHandle, bytes: &[u8]) -> Result<String, String> {
     import_in(&dir, bytes)
 }
 
+// 大文件分块导入：前端每块 8 MB，后端边收边写临时文件，不把整份读进内存
+struct Upload {
+    file: fs::File,
+    path: PathBuf,
+    hash: u64,
+    len: u64,
+}
+
+static UPLOADS: LazyLock<Mutex<HashMap<u64, Upload>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(1);
+// 正在进行的路径导入数；和 UPLOADS 一起挡住导入期间切换缓存目录
+static IMPORTING: AtomicU64 = AtomicU64::new(0);
+
+pub fn begin_upload(app: &AppHandle) -> Result<u64, String> {
+    // 登记上传和取目录在同一把锁里，切换目录不会和这次导入交错
+    let store = app.state::<Store>();
+    let guard = store.cache_dir.lock().unwrap();
+    let dir = guard.clone();
+    fs::create_dir_all(&dir).map_err(|error| error.to_string())?;
+    let id = NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed);
+    // 临时文件放在缓存目录里，完成后改名不跨盘；进程异常退出留下的 .upload-* 不会被当成附件
+    let path = dir.join(format!(".upload-{id}"));
+    let file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(&path)
+        .map_err(|error| error.to_string())?;
+    UPLOADS.lock().unwrap().insert(
+        id,
+        Upload {
+            file,
+            path,
+            hash: HASH_SEED,
+            len: 0,
+        },
+    );
+    drop(guard);
+    Ok(id)
+}
+
+pub fn append_upload(id: u64, data: &str) -> Result<(), String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(data)
+        .map_err(|error| error.to_string())?;
+    let mut uploads = UPLOADS.lock().unwrap();
+    let upload = uploads
+        .get_mut(&id)
+        .ok_or_else(|| "上传已中断".to_string())?;
+    upload.hash = hash_bytes(upload.hash, &bytes);
+    upload
+        .file
+        .write_all(&bytes)
+        .map_err(|error| error.to_string())?;
+    upload.len += bytes.len() as u64;
+    Ok(())
+}
+
+pub fn finish_upload(app: &AppHandle, id: u64) -> Result<StoredFile, String> {
+    // 归档期间仍算“导入中”，切换目录会等它结束
+    let store = app.state::<Store>();
+    let guard = store.cache_dir.lock().unwrap();
+    let upload = UPLOADS
+        .lock()
+        .unwrap()
+        .remove(&id)
+        .ok_or_else(|| "上传已中断".to_string())?;
+    // 先关句柄再改名，Windows 上更稳
+    drop(upload.file);
+    let key = match commit_temp(&guard, &upload.path, upload.hash, upload.len) {
+        Ok(key) => key,
+        Err(error) => {
+            let _ = fs::remove_file(&upload.path);
+            return Err(error);
+        }
+    };
+    let mime = file_mime(&guard.join(&key));
+    Ok(StoredFile { key, mime })
+}
+
+pub fn abort_upload(id: u64) {
+    if let Some(upload) = UPLOADS.lock().unwrap().remove(&id) {
+        drop(upload.file);
+        let _ = fs::remove_file(upload.path);
+    }
+}
+
+#[derive(Serialize)]
 pub struct StoredFile {
     pub key: String,
     pub mime: &'static str,
@@ -210,11 +305,116 @@ pub fn import_path(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
     if let Some((key, mime)) = cached_file(app, path, len, modified) {
         return Ok(StoredFile { key, mime });
     }
-    let bytes = fs::read(path).map_err(|error| error.to_string())?;
-    let key = import_bytes(app, &bytes)?;
-    let mime = image_mime(&bytes[..bytes.len().min(1024)]);
+    // 取目录和登记导入在同一把锁里，切换目录不会和这次导入交错
+    let store = app.state::<Store>();
+    let dir = {
+        let guard = store.cache_dir.lock().unwrap();
+        let dir = guard.clone();
+        IMPORTING.fetch_add(1, Ordering::Relaxed);
+        dir
+    };
+    // 边读边写临时文件，1 GB 的文件也不会整份读进内存
+    let temp = dir.join(format!(
+        ".import-{}",
+        NEXT_UPLOAD.fetch_add(1, Ordering::Relaxed)
+    ));
+    let copied = fs::create_dir_all(&dir)
+        .map_err(|error| error.to_string())
+        .and_then(|_| copy_into_cache(path, &temp, &dir));
+    IMPORTING.fetch_sub(1, Ordering::Relaxed);
+    let key = match copied {
+        Ok(key) => key,
+        Err(error) => {
+            let _ = fs::remove_file(&temp);
+            return Err(error);
+        }
+    };
+    let mime = file_mime(&dir.join(&key));
     remember_file(path, len, modified, &key, mime);
     Ok(StoredFile { key, mime })
+}
+
+// 边读边写临时文件，顺便算出内容哈希；完成后按内容键归档
+fn copy_into_cache(source: &Path, temp: &Path, dir: &Path) -> Result<String, String> {
+    let mut source = fs::File::open(source).map_err(|error| error.to_string())?;
+    let mut target = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(temp)
+        .map_err(|error| error.to_string())?;
+    let mut hash = HASH_SEED;
+    let mut len = 0;
+    let mut buffer = vec![0; 1 << 20];
+    loop {
+        let read = source
+            .read(&mut buffer)
+            .map_err(|error| error.to_string())?;
+        if read == 0 {
+            break;
+        }
+        hash = hash_bytes(hash, &buffer[..read]);
+        target
+            .write_all(&buffer[..read])
+            .map_err(|error| error.to_string())?;
+        len += read as u64;
+    }
+    drop(target);
+    commit_temp(dir, temp, hash, len)
+}
+
+// 把临时文件按内容键改名归档；同键同内容复用，不同内容换后缀，绝不覆盖
+fn commit_temp(dir: &Path, temp: &Path, hash: u64, len: u64) -> Result<String, String> {
+    let base = format!("{hash:016x}");
+    let mut key = base.clone();
+    let mut suffix = 1;
+    loop {
+        let target = dir.join(&key);
+        if !target.exists() {
+            fs::rename(temp, &target).map_err(|error| error.to_string())?;
+            return Ok(key);
+        }
+        if same_file(&target, temp, len) {
+            let _ = fs::remove_file(temp);
+            return Ok(key);
+        }
+        key = format!("{base}-{suffix}");
+        suffix += 1;
+    }
+}
+
+// 逐块比对，重名的大文件也不会整份读进内存
+fn same_file(a: &Path, b: &Path, len: u64) -> bool {
+    let same_size = fs::metadata(a)
+        .map(|meta| meta.is_file() && meta.len() == len)
+        .unwrap_or(false);
+    if !same_size {
+        return false;
+    }
+    let (Ok(mut a), Ok(mut b)) = (fs::File::open(a), fs::File::open(b)) else {
+        return false;
+    };
+    let mut left = vec![0; 1 << 20];
+    let mut right = vec![0; 1 << 20];
+    let mut offset = 0;
+    while offset < len {
+        let size = ((len - offset) as usize).min(left.len());
+        if a.read_exact(&mut left[..size]).is_err() || b.read_exact(&mut right[..size]).is_err() {
+            return false;
+        }
+        if left[..size] != right[..size] {
+            return false;
+        }
+        offset += size as u64;
+    }
+    true
+}
+
+fn file_mime(path: &Path) -> &'static str {
+    let mut head = [0; 1024];
+    let read = fs::File::open(path)
+        .and_then(|mut file| file.read(&mut head))
+        .unwrap_or(0);
+    image_mime(&head[..read])
 }
 
 // 缓存可能被手动清理过，命中后仍要确认文件还在，避免给出失效的键
@@ -525,14 +725,17 @@ fn valid_key(key: &str) -> bool {
             .unwrap_or(true)
 }
 
-fn content_hash(bytes: &[u8]) -> String {
-    // FNV-1a：稳定、够短；碰撞时 import_in 会比对字节并换后缀
-    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+// FNV-1a：稳定、够短，分块计算和整份计算的结果一致；碰撞时归档会比对字节并换后缀
+fn hash_bytes(mut hash: u64, bytes: &[u8]) -> u64 {
     for byte in bytes {
         hash ^= *byte as u64;
         hash = hash.wrapping_mul(0x0000_0100_0000_01b3);
     }
-    format!("{hash:016x}")
+    hash
+}
+
+fn content_hash(bytes: &[u8]) -> String {
+    format!("{:016x}", hash_bytes(HASH_SEED, bytes))
 }
 
 fn note_key(path: &Path) -> String {
@@ -699,6 +902,33 @@ mod tests {
     fn content_hash_is_stable() {
         assert_eq!(content_hash(b""), "cbf29ce484222325");
         assert_eq!(content_hash(b"a"), "af63dc4c8601ec8c");
+    }
+
+    #[test]
+    fn chunked_hash_matches_whole_content() {
+        let data = b"split me into pieces";
+        let mut hash = hash_bytes(HASH_SEED, &data[..5]);
+        hash = hash_bytes(hash, &data[5..11]);
+        hash = hash_bytes(hash, &data[11..]);
+        assert_eq!(format!("{hash:016x}"), content_hash(data));
+    }
+
+    #[test]
+    fn streamed_import_keeps_bytes_and_dedupes() {
+        let dir = temp_dir("stream");
+        let source = dir.join("source.bin");
+        fs::write(&source, b"hello stream").unwrap();
+
+        let temp = dir.join(".import-1");
+        let first = copy_into_cache(&source, &temp, &dir).unwrap();
+        assert_eq!(fs::read(dir.join(&first)).unwrap(), b"hello stream");
+
+        let again = dir.join(".import-2");
+        assert_eq!(copy_into_cache(&source, &again, &dir).unwrap(), first);
+        assert!(!again.exists());
+        // 只有源文件和归档后的附件
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

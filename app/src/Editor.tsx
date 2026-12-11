@@ -46,6 +46,27 @@ type Props = {
 // 粘贴/拖入的文件占位键要跨多次插入保持唯一
 let pasteSeq = 0
 
+// 图片要整份解码显示，仍限制在 50 MB；其他文件可以到 1 GB
+const IMAGE_LIMIT = 50 * 1024 * 1024
+const FILE_LIMIT = 1024 * 1024 * 1024
+// 大文件按块传给后端，整份编码成 data URI 会先撑爆前端内存
+const UPLOAD_CHUNK = 8 * 1024 * 1024
+
+async function uploadFile(file: File): Promise<string> {
+  const id = await invoke<number>('begin_upload')
+  try {
+    for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
+      const url = await fileToDataUrl(file.slice(offset, offset + UPLOAD_CHUNK))
+      await invoke('append_upload', { id, data: url.slice(url.indexOf(',') + 1) })
+    }
+    const stored = await invoke<{ key: string }>('finish_upload', { id })
+    return stored.key
+  } catch (error) {
+    void invoke('abort_upload', { id }).catch(() => {})
+    throw error
+  }
+}
+
 const extensions = [
   StarterKit.configure({
     blockquote: false,
@@ -147,10 +168,12 @@ export function Editor({
   const insertFiles = useCallback(async (files: File[]) => {
     const editor = editorRef.current
     if (!editor || !files.length) return
-    // 附件会复制进应用附件目录；过大的文件仍会在导入时占满内存
-    const accepted = files.filter(file => file.size <= 50 * 1024 * 1024)
+    // 附件会复制进应用附件目录，大文件走分块导入
+    const accepted = files.filter(file =>
+      file.size <= (isImageFile(file) ? IMAGE_LIMIT : FILE_LIMIT),
+    )
     if (accepted.length < files.length) {
-      window.alert('超过 50 MB 的文件暂不支持放进便笺')
+      window.alert('图片最大 50 MB，其他文件最大 1 GB')
     }
     if (!accepted.length) return
 
@@ -236,8 +259,11 @@ export function Editor({
           .catch(() => remove(token))
         continue
       }
-      void fileToDataUrl(file)
-        .then(data => invoke<string>('import_attachment', { data }))
+      const imported =
+        file.size > IMAGE_LIMIT
+          ? uploadFile(file)
+          : fileToDataUrl(file).then(data => invoke<string>('import_attachment', { data }))
+      void imported
         .then(key => {
           const name = file.name || '文件'
           const stored: StoredFileRef = image

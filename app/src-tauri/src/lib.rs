@@ -241,6 +241,27 @@ fn import_attachment(app: tauri::AppHandle, data: String) -> Result<String, Stri
     attachments::import(&app, &data)
 }
 
+// 大文件分块导入：前端每次送一块，后端边收边写，避免整份读进内存
+#[tauri::command(async)]
+fn begin_upload(app: tauri::AppHandle) -> Result<u64, String> {
+    attachments::begin_upload(&app)
+}
+
+#[tauri::command(async)]
+fn append_upload(id: u64, data: String) -> Result<(), String> {
+    attachments::append_upload(id, &data)
+}
+
+#[tauri::command(async)]
+fn finish_upload(app: tauri::AppHandle, id: u64) -> Result<attachments::StoredFile, String> {
+    attachments::finish_upload(&app, id)
+}
+
+#[tauri::command(async)]
+fn abort_upload(id: u64) {
+    attachments::abort_upload(id)
+}
+
 // 缓存文件按内容哈希命名、没有扩展名，先按原文件名复制到临时目录再交给系统
 #[tauri::command(async)]
 fn open_attachment(app: tauri::AppHandle, file: String, name: String) -> Result<(), String> {
@@ -617,6 +638,10 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             copy_selection,
             import_attachment,
+            begin_upload,
+            append_upload,
+            finish_upload,
+            abort_upload,
             open_attachment,
             save_note,
             rename_note,

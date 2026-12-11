@@ -360,7 +360,7 @@ export function SettingsSheet({
           </div>
           <p className="settings-note">
             按 Ctrl+V 粘贴（在便笺里或其他应用都算），或从剪贴板历史里选中这条内容后，对应条目会自动从便笺移除。
-            超过 50 MB 的文件不会自动添加。
+            超过 1 GB 的文件不会自动添加。
           </p>
         </section>
 

@@ -23,7 +23,9 @@ const CF_DIBV5: u32 = 17;
 const CF_UNICODETEXT: u32 = 13;
 const CF_HDROP: u32 = 15;
 // 和便笺里粘贴文件的限制一致，太大的文件不复制进缓存
-const FILE_LIMIT: u64 = 50 * 1024 * 1024;
+const FILE_LIMIT: u64 = 1024 * 1024 * 1024;
+// 图片要整份解码显示，超过这个大小的按普通文件收
+const IMAGE_LIMIT: u64 = 50 * 1024 * 1024;
 
 static ENABLED_IMAGE: AtomicBool = AtomicBool::new(true);
 static ENABLED_TEXT: AtomicBool = AtomicBool::new(true);
@@ -90,7 +92,7 @@ pub fn poll(app: &AppHandle) {
     let history = crate::deliver::take_history();
     let Some(label) = target(app) else { return };
     // 文件条目先发出去，导入缓存留给后台线程
-    let mut file_queue: Option<Vec<PathBuf>> = None;
+    let mut file_queue: Option<Vec<(PathBuf, u64)>> = None;
     let mut file_names: Vec<String> = Vec::new();
 
     let (kind, value, hash) = match content {
@@ -206,7 +208,12 @@ pub fn poll(app: &AppHandle) {
             )
             .to_string();
             file_names = files.iter().map(|(_, name, _, _)| name.clone()).collect();
-            file_queue = Some(files.into_iter().map(|(path, _, _, _)| path).collect());
+            file_queue = Some(
+                files
+                    .into_iter()
+                    .map(|(path, _, size, _)| (path, size))
+                    .collect(),
+            );
             ("file", value, hash)
         }
     };
@@ -522,27 +529,31 @@ fn importable(paths: &[PathBuf]) -> Vec<(PathBuf, String, u64, u64)> {
 }
 
 // 后台导入文件；完成后按 id 回填前端先占位的条目，图片文件会被换成图片
-fn import_files(app: &AppHandle, label: &str, id: u64, paths: &[PathBuf]) {
+fn import_files(app: &AppHandle, label: &str, id: u64, paths: &[(PathBuf, u64)]) {
     let files: Vec<serde_json::Value> = paths
         .iter()
         .enumerate()
-        .map(|(index, path)| match attachments::import_path(app, path) {
-            Ok(stored) if stored.mime.starts_with("image/") => serde_json::json!({
-                "index": index,
-                "type": "image",
-                "src": attachments::reference(&stored.key),
-            }),
-            Ok(stored) => serde_json::json!({
-                "index": index,
-                "type": "file",
-                "file": stored.key,
-                "mime": stored.mime,
-            }),
-            Err(error) => {
-                log::error!("自动添加文件保存失败: {error}");
-                serde_json::json!({ "index": index, "failed": true })
-            }
-        })
+        .map(
+            |(index, (path, size))| match attachments::import_path(app, path) {
+                Ok(stored) if stored.mime.starts_with("image/") && *size <= IMAGE_LIMIT => {
+                    serde_json::json!({
+                        "index": index,
+                        "type": "image",
+                        "src": attachments::reference(&stored.key),
+                    })
+                }
+                Ok(stored) => serde_json::json!({
+                    "index": index,
+                    "type": "file",
+                    "file": stored.key,
+                    "mime": stored.mime,
+                }),
+                Err(error) => {
+                    log::error!("自动添加文件保存失败: {error}");
+                    serde_json::json!({ "index": index, "failed": true })
+                }
+            },
+        )
         .collect();
     let ready = serde_json::json!({ "id": id, "files": files });
     if let Err(error) = app.emit_to(label, "desknote-autoadd-files", ready) {
