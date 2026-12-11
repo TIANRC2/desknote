@@ -205,6 +205,15 @@ fn latest(app: &AppHandle) -> Option<Payload> {
     app.state::<Stash>().0.lock().unwrap().first().cloned()
 }
 
+// 系统剪贴板仍是本应用最后写入的内容：便笺内部粘贴时据此换回带附件引用的原始 HTML
+pub fn own_payload(app: &AppHandle) -> Option<Payload> {
+    let sequence = unsafe { GetClipboardSequenceNumber() };
+    if sequence == 0 || sequence != crate::clipboard::written_sequence() {
+        return None;
+    }
+    latest(app)
+}
+
 fn find(app: &AppHandle, id: u64) -> Option<Payload> {
     app.state::<Stash>()
         .0
@@ -509,7 +518,7 @@ fn on_open(app: &AppHandle) {
 
 fn on_paste(app: &AppHandle) {
     let target = foreground_pid();
-    if target == 0 || target == std::process::id() {
+    if target == 0 {
         hud::status(app, "切到要粘贴的窗口，再按粘贴键");
         return;
     }
@@ -523,6 +532,20 @@ fn on_paste(app: &AppHandle) {
         hud::status(app, "没有可粘贴的内容");
         return;
     };
+
+    // 目标是便笺自己：直接交给编辑器插到光标处，比模拟 Ctrl+V 可靠
+    if target == std::process::id() {
+        match foreground_window_label(app) {
+            Some(label) => {
+                let id = payload.id;
+                let _ = app.emit_to(label.as_str(), "desknote-paste", payload);
+                consume_copied(app, id);
+            }
+            None => hud::status(app, "切到要粘贴的窗口，再按粘贴键"),
+        }
+        BUSY.store(false, Ordering::SeqCst);
+        return;
+    }
 
     let app = app.clone();
     std::thread::spawn(move || {

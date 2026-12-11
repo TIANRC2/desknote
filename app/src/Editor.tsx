@@ -31,6 +31,7 @@ import { attachmentRef, fileToDataUrl, imageSrc, isImageFile } from './image'
 import { findFile, rememberFile } from './file-cache'
 import type { StoredFileRef } from './file-cache'
 import { consumePendingCut, copyImage, copySelection, cutSelection, isTauri } from './clipboard'
+import type { ClipboardPayload } from './clipboard'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 
@@ -287,7 +288,18 @@ export function Editor({
           }
           if (!files.length) return false
           event.preventDefault()
-          void insertFiles(files)
+          // 剪贴板还是本应用刚复制的内容：插回原始 HTML，排版和附件引用都不丢；
+          // 从资源管理器等处拷来的文件没有历史，仍按文件导入
+          void invoke<ClipboardPayload | null>('paste_payload')
+            .then(payload => {
+              const ed = editorRef.current
+              if (payload?.html && ed) {
+                ed.chain().focus().insertContent(payload.html).run()
+              } else {
+                void insertFiles(files)
+              }
+            })
+            .catch(() => void insertFiles(files))
           return true
         },
         handleDrop(_view, event) {

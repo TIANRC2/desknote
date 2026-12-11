@@ -277,6 +277,12 @@ fn paste_stash(app: tauri::AppHandle, id: u64) -> Result<(), String> {
     deliver::paste_from_stash(&app, id)
 }
 
+// 便笺内部 Ctrl+V：剪贴板还是本应用写的内容时，拿回原始 HTML（图片仍是附件引用）
+#[tauri::command]
+fn paste_payload(app: tauri::AppHandle) -> Option<deliver::Payload> {
+    deliver::own_payload(&app)
+}
+
 #[tauri::command]
 fn clear_stash(app: tauri::AppHandle) {
     deliver::clear(&app);
@@ -619,6 +625,7 @@ pub fn run() {
             hide_clipboard,
             list_stash,
             paste_stash,
+            paste_payload,
             clear_stash,
             set_hotkeys,
             pause_hotkeys,
