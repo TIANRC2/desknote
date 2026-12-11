@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, Sheet, Switch } from 'glisse'
+import { Button, SegmentedControl, Sheet, Switch } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './clipboard'
@@ -413,23 +413,25 @@ export function SettingsSheet({
               </div>
             </div>
 
-            <label className="settings-row">
+            <div className="settings-row">
               <span className="settings-label">附件保存方式</span>
-              <select
-                className="settings-select"
+              <SegmentedControl
                 data-lg-no-drag
-                disabled={!isTauri()}
+                inert={!isTauri()}
+                aria-label="附件保存方式"
+                size="sm"
+                items={[
+                  { value: 'copy', label: '单独保存' },
+                  { value: 'reference', label: '引用原文件' },
+                ]}
                 value={referenceAttachments ? 'reference' : 'copy'}
-                onChange={event => {
-                  const next = event.currentTarget.value === 'reference'
+                onValueChange={value => {
+                  const next = value === 'reference'
                   setReferenceAttachments(next)
                   saveReferenceAttachments(next)
                 }}
-              >
-                <option value="copy">单独保存</option>
-                <option value="reference">引用原文件</option>
-              </select>
-            </label>
+              />
+            </div>
 
             <div className="settings-row">
               <span className="settings-label">
