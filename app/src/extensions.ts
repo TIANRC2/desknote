@@ -382,6 +382,27 @@ export const SelectedImages = Extension.create({
               }
             }
 
+            // 附件卡片被选区扫过时也画边缘高亮，否则浏览器会把卡片里的文件名
+            // 涂成文字选中色，和单击选中时的样式对不上
+            const fileNodes = new Set<number>()
+            const scanFiles = ({ from, to }: TextRange) =>
+              state.doc.nodesBetween(from, to, (node, pos) => {
+                if (node.type.name === 'file') fileNodes.add(pos)
+              })
+            if (!state.selection.empty) scanFiles(state.selection)
+            for (const range of extraTextRanges(state)) scanFiles(range)
+
+            for (const pos of fileNodes) {
+              const node = state.doc.nodeAt(pos)
+              if (node) {
+                decorations.push(
+                  Decoration.node(pos, pos + node.nodeSize, {
+                    class: 'is-selected',
+                  }),
+                )
+              }
+            }
+
             // 追加的文字区间不在原生选区里，自己画高亮
             for (const range of extraTextRanges(state)) {
               decorations.push(
