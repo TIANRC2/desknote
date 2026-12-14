@@ -2,6 +2,7 @@ import { createRoot } from 'react-dom/client'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import './styles.css'
 import App from './App.tsx'
+import { Overview } from './Overview.tsx'
 import { UpdaterProvider } from './updater.tsx'
 import { Hud } from './Hud.tsx'
 import { ClipboardWindow } from './ClipboardWindow.tsx'
@@ -17,6 +18,8 @@ void hydrateSettings().finally(() => {
       <Hud />
     ) : label === 'clipboard' ? (
       <ClipboardWindow />
+    ) : label === 'overview' ? (
+      <Overview />
     ) : (
       <UpdaterProvider>
         <App />

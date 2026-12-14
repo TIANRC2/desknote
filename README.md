@@ -106,6 +106,16 @@ Desknote 最初就是为这个重复劳动做的：先在一篇便笺里按问�
 > [!WARNING]
 > HTML 文件保存文字和附件引用。单独保存的附件需要原有缓存，引用原文件的附件依赖本机的文件路径。移动或重命名便笺文件后，在应用里重新打开一次，以更新缓存的引用记录。
 
+### 7. 全部便笺总览
+
+工具栏的「全部便笺」或托盘菜单打开总览：按修改时间列出保存目录里的便笺，卡片复用收纳态尺寸显示标题、时间和正文开头。点击在便笺窗口打开，同一个文件已打开则直接聚焦；搜索同时匹配标题和正文。
+
+<img title="" src="docs/screenshots/overview.png" alt="全部便笺总览" width="720" data-align="center">
+
+悬停卡片右上角可以删除，右键菜单提供打开、在资源管理器中显示和删除。点「选择」进入多选，可以逐张勾选、`Ctrl/⌘ + 单击`，或直接拖动框选；选中后一次批量删除。
+
+<img title="" src="docs/screenshots/overview-select.png" alt="多选与批量删除" width="720" data-align="center">
+
 ## 快捷键
 
 | 快捷键                                                                                                                           | 作用                                        |
@@ -128,6 +138,7 @@ Desknote 最初就是为这个重复劳动做的：先在一篇便笺里按问�
 ## 项目结构
 
 - `app/src/App.tsx` — 工具栏、查找、设置入口、保存提示。
+- `app/src/Overview.tsx` — 全部便笺总览窗口。
 - `app/src/Editor.tsx`、`extensions.ts` — Tiptap 编辑器、图片节点与多选。
 - `app/src/ClipboardWindow.tsx` — 剪贴板浮层界面。
 - `app/src-tauri/src/clipboard.rs` — 系统剪贴板格式与临时文件。

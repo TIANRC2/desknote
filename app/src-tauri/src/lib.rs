@@ -6,6 +6,7 @@ mod hud;
 mod panel;
 mod settings;
 
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -15,6 +16,7 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
 use tauri_plugin_autostart::ManagerExt;
+use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
@@ -40,15 +42,35 @@ struct OpenedNote {
 }
 
 #[derive(Serialize)]
+struct NoteSummary {
+    path: String,
+    name: String,
+    modified: u64,
+    content: String,
+}
+
+#[derive(Serialize)]
 struct CopyResult {
     complete: bool,
     // 有附件还在写缓存：剪贴板没有改动，前端据此取消剪切
     pending: bool,
 }
 
+// 每个便笺窗口打开的文件；总览靠它把点击落到已经开着的窗口上
+#[derive(Default)]
+struct NoteWindows {
+    paths: Mutex<HashMap<String, String>>,
+    // 新建窗口要打开的文件，等前端就绪后来取
+    initial: Mutex<HashMap<String, String>>,
+}
+
+// 总览只读开头一段；整篇读进来只为渲染一张 220×150 的卡片
+const PREVIEW_BYTES: usize = 256 * 1024;
+const MAX_NOTES: usize = 200;
+
 const FILTER: &str = "网页便笺\0*.html;*.htm\0所有文件\0*.*\0\0";
 
-fn pick_path(save: bool, initial: &str) -> Option<PathBuf> {
+fn pick_path(save: bool, initial: &str, owner: Option<HWND>) -> Option<PathBuf> {
     let filter: Vec<u16> = FILTER.encode_utf16().collect();
     let mut buf = [0u16; 1024];
     let initial: Vec<u16> = initial.encode_utf16().collect();
@@ -58,6 +80,7 @@ fn pick_path(save: bool, initial: &str) -> Option<PathBuf> {
 
     let mut ofn = OPENFILENAMEW {
         lStructSize: std::mem::size_of::<OPENFILENAMEW>() as u32,
+        hwndOwner: owner.unwrap_or_default(),
         lpstrFilter: PCWSTR(filter.as_ptr()),
         lpstrFile: PWSTR(buf.as_mut_ptr()),
         nMaxFile: buf.len() as u32,
@@ -149,7 +172,7 @@ fn save_note(
                 None => PathBuf::from(&name),
             };
             let initial = initial.to_string_lossy().into_owned();
-            match pick_path(true, &initial) {
+            match pick_path(true, &initial, None) {
                 Some(path) => path,
                 None => return Ok(None),
             }
@@ -202,24 +225,167 @@ fn delete_note(path: String) -> Result<(), String> {
     }
 }
 
+// 总览删除：文件删掉后，已经打开它的便笺窗口也要处理
+fn delete_note_and_windows(app: &tauri::AppHandle, path: &str) -> Result<(), String> {
+    delete_note(path.to_string())?;
+
+    let labels: Vec<String> = app
+        .state::<NoteWindows>()
+        .paths
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(_, saved)| saved.eq_ignore_ascii_case(path))
+        .map(|(label, _)| label.clone())
+        .collect();
+    for label in labels {
+        if label == "main" {
+            // 主窗口不能关，交给前端清空编辑器
+            let _ = app.emit_to(
+                "main",
+                "desknote-note-deleted",
+                serde_json::json!({ "path": path }),
+            );
+        } else if label.starts_with("note-") {
+            if let Some(window) = app.get_webview_window(&label) {
+                let _ = window.destroy();
+            }
+        }
+    }
+    Ok(())
+}
+
 #[tauri::command(async)]
-fn open_note(app: tauri::AppHandle) -> Result<Option<OpenedNote>, String> {
-    let Some(path) = pick_path(false, "") else {
-        return Ok(None);
-    };
+fn delete_notes(app: tauri::AppHandle, paths: Vec<String>) -> Result<(), String> {
+    let mut first_error = None;
+    for path in paths {
+        if let Err(error) = delete_note_and_windows(&app, &path) {
+            first_error.get_or_insert(error);
+        }
+    }
+    match first_error {
+        Some(error) => Err(error),
+        None => Ok(()),
+    }
+}
+
+// 在资源管理器里选中这个便笺
+#[tauri::command]
+fn reveal_note(path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.is_file() {
+        return Err("便笺文件不存在".to_string());
+    }
+    let params = HSTRING::from(format!("/select,\"{}\"", target.display()));
+    if unsafe {
+        ShellExecuteW(
+            None,
+            w!("open"),
+            w!("explorer.exe"),
+            &params,
+            None,
+            SW_SHOWNORMAL,
+        )
+    }
+    .0 as usize
+        > 32
+    {
+        Ok(())
+    } else {
+        Err("无法在资源管理器中显示".to_string())
+    }
+}
+
+fn opened_note(app: &tauri::AppHandle, path: PathBuf) -> Result<OpenedNote, String> {
     let content = std::fs::read_to_string(&path).map_err(|error| error.to_string())?;
-    if let Err(error) = attachments::sync_note(&app, &path, &content) {
+    if let Err(error) = attachments::sync_note(app, &path, &content) {
         log::error!("附件引用更新失败: {error}");
     }
     let name = path
         .file_name()
         .map(|name| name.to_string_lossy().into_owned())
         .unwrap_or_default();
-    Ok(Some(OpenedNote {
+    Ok(OpenedNote {
         path: path.to_string_lossy().into_owned(),
         name,
         content,
-    }))
+    })
+}
+
+#[tauri::command(async)]
+fn open_note(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<OpenedNote>, String> {
+    let Some(path) = pick_path(false, "", window.hwnd().ok()) else {
+        return Ok(None);
+    };
+    opened_note(&app, path).map(Some)
+}
+
+// 总览：扫一层保存目录，按修改时间倒序。完整网页（浏览器另存的那种）不是便笺，跳过
+fn scan_notes(dir: &std::path::Path) -> Result<Vec<NoteSummary>, String> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(error.to_string()),
+    };
+
+    let mut notes = Vec::new();
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let extension = path
+            .extension()
+            .and_then(|extension| extension.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        if !path.is_file() || (extension != "html" && extension != "htm") {
+            continue;
+        }
+        let modified = entry
+            .metadata()
+            .and_then(|meta| meta.modified())
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|elapsed| elapsed.as_millis() as u64)
+            .unwrap_or(0);
+        let Ok(bytes) = std::fs::read(&path) else {
+            continue;
+        };
+        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(PREVIEW_BYTES)]);
+        // 便笺是 HTML 片段；浏览器另存的完整网页以 <!doctype 或 <html 开头
+        let head: String = text
+            .trim_start_matches('\u{feff}')
+            .trim_start()
+            .chars()
+            .take(64)
+            .collect::<String>()
+            .to_ascii_lowercase();
+        if head.starts_with("<html") || head.starts_with("<!doctype") {
+            continue;
+        }
+        notes.push(NoteSummary {
+            path: path.to_string_lossy().into_owned(),
+            name: path
+                .file_stem()
+                .map(|name| name.to_string_lossy().into_owned())
+                .unwrap_or_default(),
+            modified,
+            content: text.into_owned(),
+        });
+    }
+
+    notes.sort_by(|a, b| b.modified.cmp(&a.modified));
+    notes.truncate(MAX_NOTES);
+    Ok(notes)
+}
+
+#[tauri::command(async)]
+fn list_notes(dir: Option<String>) -> Result<Vec<NoteSummary>, String> {
+    let Some(dir) = dir.filter(|dir| !dir.trim().is_empty()) else {
+        return Ok(Vec::new());
+    };
+    scan_notes(std::path::Path::new(&dir))
 }
 
 // 复制的同时把内容记进便笺自己的剪贴板，供全局快捷键投放
@@ -576,27 +742,51 @@ fn cascade(x: i32, y: i32, width: i32, height: i32, area: (i32, i32, i32, i32)) 
     }
 }
 
-// 新开一个空白便笺窗口，已有的窗口都保留
-// 必须 async：同步命令跑在主线程上，创建 WebView2 会等待消息循环而死锁
-#[tauri::command(async)]
-fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+// 开一个便笺窗口；initial 是要打开的文件，空着就是新便笺
+fn create_note_window(
+    app: &tauri::AppHandle,
+    source: Option<&tauri::WebviewWindow>,
+    initial: Option<PathBuf>,
+) -> Result<tauri::WebviewWindow, String> {
     static NEXT: AtomicU32 = AtomicU32::new(1);
-    // 错位以上一个新建的窗口为参照；它已经关了就从当前窗口算
+    // 错位以上一个新建的窗口为参照；它已经关了就从来源窗口算
     static LAST: Mutex<Option<String>> = Mutex::new(None);
     let source = LAST
         .lock()
         .unwrap()
         .as_deref()
         .and_then(|label| app.get_webview_window(label))
-        .unwrap_or_else(|| window.clone());
+        .or_else(|| source.cloned())
+        .or_else(|| app.get_webview_window("main"))
+        .ok_or_else(|| "找不到主窗口".to_string())?;
     let mut config = app.config().app.windows[0].clone();
-    config.label = format!("note-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    let label = format!("note-{}", NEXT.fetch_add(1, Ordering::Relaxed));
+    config.label = label.clone();
     // 先隐藏创建，定位好再显示，免得窗口先在默认位置露一下再跳过去
     config.center = false;
     config.visible = false;
-    let created = tauri::WebviewWindowBuilder::from_config(&app, &config)
+    // 页面可能在 build 返回前就开始跑，初始文件要在建窗前登记好
+    if let Some(path) = initial {
+        let path = path.to_string_lossy().into_owned();
+        let state = app.state::<NoteWindows>();
+        state
+            .paths
+            .lock()
+            .unwrap()
+            .insert(label.clone(), path.clone());
+        state.initial.lock().unwrap().insert(label.clone(), path);
+    }
+    let created = match tauri::WebviewWindowBuilder::from_config(app, &config)
         .and_then(|builder| builder.build())
-        .map_err(|error| error.to_string())?;
+    {
+        Ok(created) => created,
+        Err(error) => {
+            let state = app.state::<NoteWindows>();
+            state.paths.lock().unwrap().remove(&label);
+            state.initial.lock().unwrap().remove(&label);
+            return Err(error.to_string());
+        }
+    };
 
     if let (Ok(from), Ok(size)) = (source.outer_position(), created.outer_size()) {
         let area = source.current_monitor().ok().flatten().map(|monitor| {
@@ -620,15 +810,136 @@ fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(),
         log::error!("新窗口显示失败: {error}");
     }
     let _ = created.set_focus();
-    autoadd::note_created(created.label());
-    *LAST.lock().unwrap() = Some(created.label().to_string());
-    Ok(())
+
+    autoadd::note_created(&label);
+    *LAST.lock().unwrap() = Some(label);
+    Ok(created)
+}
+
+// 新开一个空白便笺窗口，已有的窗口都保留
+// 必须 async：同步命令跑在主线程上，创建 WebView2 会等待消息循环而死锁
+#[tauri::command(async)]
+fn new_window(app: tauri::AppHandle, window: tauri::WebviewWindow) -> Result<(), String> {
+    create_note_window(&app, Some(&window), None).map(|_| ())
+}
+
+// 总览里点一张卡片：同一个文件已经开着就聚焦，否则新开一个窗口
+#[tauri::command(async)]
+fn open_note_window(app: tauri::AppHandle, path: String) -> Result<(), String> {
+    let target = PathBuf::from(&path);
+    if !target.is_file() {
+        return Err("便笺文件不存在".to_string());
+    }
+
+    let existing = {
+        let state = app.state::<NoteWindows>();
+        let mut paths = state.paths.lock().unwrap();
+        let existing = paths
+            .iter()
+            .find(|(_, saved)| saved.eq_ignore_ascii_case(&path))
+            .map(|(label, _)| label.clone());
+        match existing {
+            Some(label) if app.get_webview_window(&label).is_some() => Some(label),
+            Some(label) => {
+                paths.remove(&label);
+                None
+            }
+            None => None,
+        }
+    };
+    if let Some(label) = existing {
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.unminimize();
+            let _ = window.show();
+            let _ = window.set_focus();
+        }
+        return Ok(());
+    }
+
+    create_note_window(&app, None, Some(target)).map(|_| ())
+}
+
+// 便笺窗口打开、保存、改名、删除后同步路径，总览据此避免重复开窗
+#[tauri::command]
+fn set_window_note(app: tauri::AppHandle, window: tauri::WebviewWindow, path: Option<String>) {
+    let state = app.state::<NoteWindows>();
+    let mut paths = state.paths.lock().unwrap();
+    match path {
+        Some(path) => {
+            paths.insert(window.label().to_string(), path);
+        }
+        None => {
+            paths.remove(window.label());
+        }
+    }
+}
+
+// 新建的便笺窗口就绪后取自己该打开的文件
+#[tauri::command(async)]
+fn take_initial_note(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+) -> Result<Option<OpenedNote>, String> {
+    let path = app
+        .state::<NoteWindows>()
+        .initial
+        .lock()
+        .unwrap()
+        .remove(window.label());
+    match path {
+        Some(path) => opened_note(&app, PathBuf::from(path)).map(Some),
+        None => Ok(None),
+    }
 }
 
 #[tauri::command]
 fn hide_main(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
+    }
+}
+
+fn show_overview(app: &tauri::AppHandle) -> Result<(), String> {
+    if let Some(window) = app.get_webview_window("overview") {
+        let _ = window.unminimize();
+        let _ = window.show();
+        let _ = window.set_focus();
+        return Ok(());
+    }
+
+    let mut config = app.config().app.windows[0].clone();
+    config.label = "overview".to_string();
+    config.title = "全部便笺".to_string();
+    config.width = 1040.0;
+    config.height = 720.0;
+    config.min_width = Some(640.0);
+    config.min_height = Some(480.0);
+    config.center = true;
+    config.visible = false;
+    let created = tauri::WebviewWindowBuilder::from_config(app, &config)
+        .and_then(|builder| builder.build())
+        .map_err(|error| error.to_string())?;
+    if let Err(error) = created.show() {
+        log::error!("全部便笺窗口显示失败: {error}");
+    }
+    let _ = created.set_focus();
+    Ok(())
+}
+
+#[tauri::command(async)]
+fn open_overview(app: tauri::AppHandle) -> Result<(), String> {
+    show_overview(&app)
+}
+
+#[tauri::command]
+fn reveal_folder(dir: String) -> Result<(), String> {
+    let target = HSTRING::from(PathBuf::from(dir).as_os_str());
+    if unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) }.0 as usize
+        > 32
+    {
+        Ok(())
+    } else {
+        Err("无法打开文件夹".to_string())
     }
 }
 
@@ -655,10 +966,10 @@ fn app_version() -> String {
 }
 
 #[tauri::command]
-fn choose_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
+fn choose_folder(window: tauri::WebviewWindow) -> Result<Option<String>, String> {
     unsafe {
         let initialized = CoInitializeEx(None, COINIT_APARTMENTTHREADED).is_ok();
-        let result = pick_folder(&app);
+        let result = pick_folder(&window);
         if initialized {
             CoUninitialize();
         }
@@ -666,7 +977,7 @@ fn choose_folder(app: tauri::AppHandle) -> Result<Option<String>, String> {
     }
 }
 
-fn pick_folder(app: &tauri::AppHandle) -> Result<Option<String>, String> {
+fn pick_folder(window: &tauri::WebviewWindow) -> Result<Option<String>, String> {
     unsafe {
         let dialog: IFileOpenDialog =
             CoCreateInstance(&FileOpenDialog, None::<&IUnknown>, CLSCTX_INPROC_SERVER)
@@ -676,9 +987,8 @@ fn pick_folder(app: &tauri::AppHandle) -> Result<Option<String>, String> {
             .SetOptions(options | FOS_PICKFOLDERS)
             .map_err(|error| error.to_string())?;
 
-        let owner = app
-            .get_webview_window("main")
-            .and_then(|window| window.hwnd().ok());
+        // 以点按钮的窗口为父窗口，弹窗不会被别的便笺窗口盖住
+        let owner = window.hwnd().ok();
         // 用户点取消时 Show 也返回错误，一并当作没选
         if dialog.Show(owner).is_err() {
             return Ok(None);
@@ -704,14 +1014,24 @@ pub(crate) fn show_main(app: &tauri::AppHandle) {
 
 fn create_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
     let show = MenuItem::with_id(app, "show", "打开便笺", true, None::<&str>)?;
+    let overview = MenuItem::with_id(app, "overview", "全部便笺", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "退出", true, None::<&str>)?;
-    let menu = Menu::with_items(app, &[&show, &quit])?;
+    let menu = Menu::with_items(app, &[&show, &overview, &quit])?;
 
     let mut tray = TrayIconBuilder::new()
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "show" => show_main(app),
+            // 建 WebView2 不能压在主线程上等，和 new_window 一样挪到后台线程
+            "overview" => {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    if let Err(error) = show_overview(&app) {
+                        log::error!("打开全部便笺失败: {error}");
+                    }
+                });
+            }
             // 逐个窗口走关闭流程，先检查未保存内容
             "quit" => start_quit(app),
             _ => {}
@@ -752,6 +1072,16 @@ pub fn run() {
             attachments::protocol(ctx.app_handle(), &request)
         })
         .manage(deliver::Stash::default())
+        .manage(NoteWindows::default())
+        // 便笺窗口关掉后不再占着路径，总览点同一个文件会重新开窗
+        .on_window_event(|window, event| {
+            if matches!(event, tauri::WindowEvent::Destroyed) && window.label().starts_with("note-")
+            {
+                let state = window.state::<NoteWindows>();
+                state.paths.lock().unwrap().remove(window.label());
+                state.initial.lock().unwrap().remove(window.label());
+            }
+        })
         .setup(|app| {
             app.manage(attachments::Store::load(app.handle()));
             if cfg!(debug_assertions) {
@@ -787,6 +1117,14 @@ pub fn run() {
             rename_note,
             delete_note,
             open_note,
+            delete_notes,
+            reveal_note,
+            list_notes,
+            open_note_window,
+            set_window_note,
+            take_initial_note,
+            open_overview,
+            reveal_folder,
             hide_clipboard,
             list_stash,
             paste_stash,
@@ -820,7 +1158,7 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{cascade, note_file_name, safe_note_name, untitled_name_at};
+    use super::{cascade, note_file_name, safe_note_name, scan_notes, untitled_name_at};
 
     #[test]
     fn note_name_gets_html_extension() {
@@ -841,6 +1179,36 @@ mod tests {
         assert!(safe_note_name("../笔记").is_err());
         assert!(safe_note_name("a:b").is_err());
         assert_eq!(safe_note_name(" 笔记 ").unwrap(), "笔记.html");
+    }
+
+    #[test]
+    fn overview_lists_notes_and_skips_pages() {
+        let dir = std::env::temp_dir().join(format!(
+            "desknote-notes-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("旧便笺.html"), "<p>old</p>").unwrap();
+        std::fs::write(dir.join("新便笺.HTM"), "<p>new</p>").unwrap();
+        std::fs::write(
+            dir.join("网页.html"),
+            "<!doctype html><html><body>x</body></html>",
+        )
+        .unwrap();
+        std::fs::write(dir.join("日志.txt"), "x").unwrap();
+        std::fs::create_dir_all(dir.join("子目录.html")).unwrap();
+
+        let notes = scan_notes(&dir).unwrap();
+        let mut names: Vec<&str> = notes.iter().map(|note| note.name.as_str()).collect();
+        names.sort();
+        assert_eq!(names, vec!["新便笺", "旧便笺"]);
+        assert!(notes.iter().all(|note| note.content.starts_with("<p>")));
+
+        std::fs::remove_dir_all(&dir).ok();
     }
 
     #[test]

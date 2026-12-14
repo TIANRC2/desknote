@@ -16,6 +16,7 @@ import { rememberFile } from './file-cache'
 import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
 import { deleteNoteFile, DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
+import type { NoteFile } from './file'
 import { SettingsSheet } from './SettingsSheet'
 import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
@@ -93,6 +94,17 @@ function GearIcon() {
   )
 }
 
+function GridIcon() {
+  return (
+    <svg width="16" height="16" viewBox="0 0 16 16" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinejoin="round" aria-hidden="true">
+      <rect x="2.2" y="2.2" width="4.8" height="4.8" rx="1.1" />
+      <rect x="9" y="2.2" width="4.8" height="4.8" rx="1.1" />
+      <rect x="2.2" y="9" width="4.8" height="4.8" rx="1.1" />
+      <rect x="9" y="9" width="4.8" height="4.8" rx="1.1" />
+    </svg>
+  )
+}
+
 function Notepad() {
   const [file, setFile] = useState<FileRef | null>(null)
   // 未保存便笺的自定义标题，保存时作为默认文件名
@@ -141,27 +153,57 @@ function Notepad() {
   const expandedMaxRef = useRef(false)
   // Esc 取消时输入框卸载也会触发 blur，用它挡住那次提交
   const cancelTitleRef = useRef(false)
+  // 总览点开的便笺：编辑器就绪前先存着，就绪后填进去
+  const initialNoteRef = useRef<NoteFile | null>(null)
 
   // 标题栏和编辑框都只显示主文件名；改名时再补回原扩展名
   const fullName = file?.name ?? untitledName ?? DEFAULT_NAME
   const displayName = fullName.replace(/\.[^.\\/]+$/, '')
 
+  const applyOpenedNote = useCallback((note: NoteFile) => {
+    const editor = editorRef.current
+    if (!editor) return
+    editor.commands.setContent(note.content, { emitUpdate: true })
+    editor.commands.focus()
+    savedHtmlRef.current = editor.getHTML()
+    setDirty(false)
+    notePathRef.current = note.path
+    setFile({ path: note.path, name: note.name })
+  }, [])
+
+  // 便笺窗口换了文件后告诉 Rust，总览点同一个文件时能聚焦回来
+  const rememberPath = useCallback((path: string | null) => {
+    void invoke('set_window_note', { path }).catch(error => {
+      console.error('sync note path failed', error)
+    })
+  }, [])
+
   const openFile = useCallback(async () => {
     try {
       const note = await openNoteFile()
-      const editor = editorRef.current
-      if (!note || !editor) return
-      editor.commands.setContent(note.content, { emitUpdate: true })
-      editor.commands.focus()
-      savedHtmlRef.current = editor.getHTML()
-      setDirty(false)
-      notePathRef.current = note.path
-      setFile({ path: note.path, name: note.name })
+      if (!note) return
+      applyOpenedNote(note)
+      rememberPath(note.path)
     } catch (error) {
       console.error('open failed', error)
       window.alert(`打开失败：${String(error)}`)
     }
-  }, [])
+  }, [applyOpenedNote, rememberPath])
+
+  // 从总览新建的窗口带着要打开的文件
+  useEffect(() => {
+    if (!isTauri()) return
+    void invoke<NoteFile | null>('take_initial_note')
+      .then(note => {
+        if (!note) return
+        initialNoteRef.current = note
+        if (editorRef.current) {
+          initialNoteRef.current = null
+          applyOpenedNote(note)
+        }
+      })
+      .catch(error => console.error('open initial note failed', error))
+  }, [applyOpenedNote])
 
   const saveFile = useCallback((): Promise<boolean> => {
     const running = saveTaskRef.current
@@ -199,6 +241,7 @@ function Notepad() {
         setDirty(false)
         notePathRef.current = path
         setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
+        rememberPath(path)
         return true
       } catch (error) {
         console.error('save failed', error)
@@ -212,7 +255,7 @@ function Notepad() {
       if (saveTaskRef.current === task) saveTaskRef.current = null
     })
     return task
-  }, [file?.path, file?.name, untitledName])
+  }, [file?.path, file?.name, untitledName, rememberPath])
 
   // 删除当前便笺：已保存的连本地文件一起删掉，编辑器原地清空成新便笺
   const deleteNote = useCallback(async () => {
@@ -234,8 +277,9 @@ function Notepad() {
     setUntitledName(null)
     setEditingTitle(false)
     setDirty(false)
+    rememberPath(null)
     editor.commands.focus()
-  }, [file])
+  }, [file, rememberPath])
 
   const startTitleEdit = () => {
     cancelTitleRef.current = false
@@ -262,6 +306,7 @@ function Notepad() {
       const path = await invoke<string>('rename_note', { path: file.path, name: name + extension })
       notePathRef.current = path
       setFile({ path, name: path.split(/[\\/]/).pop() ?? name })
+      rememberPath(path)
     } catch (error) {
       console.error('rename failed', error)
       window.alert(`重命名失败：${String(error)}`)
@@ -274,6 +319,10 @@ function Notepad() {
     } catch (error) {
       console.error('new window failed', error)
     }
+  }, [])
+
+  const openOverview = useCallback(() => {
+    void invoke('open_overview').catch(error => console.error('open overview failed', error))
   }, [])
 
   // 收纳：隐藏工具栏并把窗口缩成一小块，内容随 CSS 一起缩小；再按一次还原
@@ -433,10 +482,18 @@ function Notepad() {
     if (install) runInstall(install)
   }
 
-  const handleReady = useCallback((editor: TiptapEditor | null) => {
-    editorRef.current = editor
-    savedHtmlRef.current = editor?.getHTML() ?? ''
-  }, [])
+  const handleReady = useCallback(
+    (editor: TiptapEditor | null) => {
+      editorRef.current = editor
+      savedHtmlRef.current = editor?.getHTML() ?? ''
+      const note = initialNoteRef.current
+      if (editor && note) {
+        initialNoteRef.current = null
+        applyOpenedNote(note)
+      }
+    },
+    [applyOpenedNote],
+  )
 
   // 新便笺按开窗顺序取名：第一个“无标题便笺”，之后 (2)、(3)…；删空回到新便笺时再取一个
   useEffect(() => {
@@ -690,6 +747,32 @@ function Notepad() {
     return () => stop?.()
   }, [])
 
+  // 总览删掉了主窗口正在编辑的便笺：清空编辑器，别让它再把文件写回来
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen<{ path: string }>(
+      'desknote-note-deleted',
+      event => {
+        if (notePathRef.current?.toLowerCase() !== event.payload.path.toLowerCase()) return
+        const editor = editorRef.current
+        if (!editor) return
+        editor.commands.clearContent(true)
+        savedHtmlRef.current = editor.getHTML()
+        notePathRef.current = null
+        setFile(null)
+        setUntitledName(null)
+        setEditingTitle(false)
+        setDirty(false)
+        rememberPath(null)
+      },
+      { target: getCurrentWebviewWindow().label },
+    ).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [rememberPath])
+
   const runSearch = useCallback((value: string, index = 0) => {
     const editor = editorRef.current
     if (!editor) return
@@ -940,6 +1023,11 @@ function Notepad() {
                 ),
                 onSelect: () => void saveFile(),
               },
+              {
+                label: '全部便笺',
+                icon: <GridIcon />,
+                onSelect: openOverview,
+              },
             ],
             editingTitle ? (
               <input
@@ -1057,6 +1145,11 @@ function Notepad() {
           aria-label="更多"
           align="end"
           items={[
+            {
+              label: '全部便笺',
+              icon: <GridIcon />,
+              onSelect: openOverview,
+            },
             {
               label: '设置',
               icon: <GearIcon />,
