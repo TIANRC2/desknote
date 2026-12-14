@@ -327,6 +327,59 @@ input {
   transition: box-shadow 0.15s ease;
 }
 
+/* 正在写入附件缓存：从左往右填充，宽度由装饰里的 --save-progress 决定 */
+.ProseMirror .note-file.is-saving {
+  background-image: linear-gradient(
+    to right,
+    rgba(11, 99, 246, 0.16) 0,
+    rgba(11, 99, 246, 0.16) var(--save-progress, 0%),
+    rgba(11, 99, 246, 0) var(--save-progress, 0%)
+  );
+  background-repeat: no-repeat;
+}
+
+/* 开发版附件上传测试面板：让占位附件停在保存中，手动控制成功或失败 */
+.dev-upload-test {
+  position: fixed;
+  right: 16px;
+  bottom: 16px;
+  z-index: 100000;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 168px;
+  padding: 10px;
+  border-radius: 10px;
+  background: #fff;
+  box-shadow: 0 8px 30px rgba(0, 0, 0, 0.18);
+  color: var(--ink);
+  font-size: 12px;
+}
+
+.dev-upload-test strong {
+  font-size: 12px;
+}
+
+.dev-upload-test button {
+  padding: 4px 8px;
+  border: 1px solid rgba(0, 0, 0, 0.12);
+  border-radius: 6px;
+  background: #f1f2f5;
+  color: inherit;
+  font: inherit;
+  cursor: pointer;
+}
+
+.dev-upload-test button:disabled {
+  opacity: 0.45;
+  cursor: default;
+}
+
+.dev-test-status {
+  color: #777;
+  word-break: break-all;
+}
+
 .ProseMirror .note-file::before {
   content: "";
   flex: none;

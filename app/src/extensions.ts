@@ -88,6 +88,96 @@ export const FileAttachment = Node.create({
   },
 })
 
+type UploadProgressAction = { token: string; ratio: number | null }
+
+export const uploadProgressKey = new PluginKey<Map<string, number>>('uploadProgress')
+
+// 占位卡片已经回填或被删掉时，迟到的进度事件不再记
+function hasFileToken(editor: Editor, token: string) {
+  let found = false
+  editor.state.doc.descendants(node => {
+    if (node.type.name === 'file' && node.attrs.file === token) {
+      found = true
+      return false
+    }
+    return true
+  })
+  return found
+}
+
+// 只用装饰改样式，不碰节点属性：进度变化不该把便笺标成已修改或进撤销栈
+export function setUploadProgress(editor: Editor, token: string, ratio: number) {
+  if (!hasFileToken(editor, token)) return
+  editor.view.dispatch(
+    editor.state.tr
+      .setMeta(uploadProgressKey, {
+        token,
+        ratio: Math.min(1, Math.max(0, ratio)),
+      })
+      .setMeta('addToHistory', false),
+  )
+}
+
+export function clearUploadProgress(editor: Editor, token: string) {
+  editor.view.dispatch(
+    editor.state.tr
+      .setMeta(uploadProgressKey, { token, ratio: null })
+      .setMeta('addToHistory', false),
+  )
+}
+
+export const UploadProgress = Extension.create({
+  name: 'uploadProgress',
+
+  addProseMirrorPlugins() {
+    return [
+      new Plugin<Map<string, number>>({
+        key: uploadProgressKey,
+
+        state: {
+          init: () => new Map(),
+          apply(tr, progress) {
+            const action = tr.getMeta(uploadProgressKey) as UploadProgressAction | undefined
+            if (!action) return progress
+            if (action.ratio === null) {
+              if (!progress.has(action.token)) return progress
+              const next = new Map(progress)
+              next.delete(action.token)
+              return next
+            }
+            const next = new Map(progress)
+            next.set(action.token, action.ratio)
+            return next
+          },
+        },
+
+        props: {
+          decorations(state) {
+            const progress = uploadProgressKey.getState(state)
+            if (!progress?.size) return null
+
+            const decorations: Decoration[] = []
+            state.doc.descendants((node, pos) => {
+              if (node.type.name !== 'file') return
+              const ratio = progress.get(node.attrs.file)
+              if (ratio === undefined) return
+              const percent = Math.round(ratio * 100)
+              decorations.push(
+                Decoration.node(pos, pos + node.nodeSize, {
+                  class: 'is-saving',
+                  style: `--save-progress: ${percent}%`,
+                  title: `正在保存 ${percent}%`,
+                }),
+              )
+            })
+            return DecorationSet.create(state.doc, decorations)
+          },
+        },
+      }),
+    ]
+  },
+})
+
 export const selectedImagesKey = new PluginKey<Set<number>>('selectedImages')
 
 export function selectedImagePositions(state: EditorState): number[] {

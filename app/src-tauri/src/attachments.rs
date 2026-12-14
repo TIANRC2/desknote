@@ -5,11 +5,11 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use serde::{Deserialize, Serialize};
 use tauri::http::{Request, Response, StatusCode, header};
-use tauri::{AppHandle, Manager};
+use tauri::{AppHandle, Emitter, Manager};
 
 const FILES_DIR: &str = "files";
 const INDEX_FILE: &str = "attachments.json";
@@ -17,6 +17,95 @@ const INDEX_FILE: &str = "attachments.json";
 pub const REF_PREFIX: &str = "attachment://";
 const HASH_SEED: u64 = 0xcbf2_9ce4_8422_2325;
 const LINK_PREFIX: &str = "link-";
+// 每写 8 MB 报一次进度，1 GB 也只有一百多个事件
+const PROGRESS_STEP: u64 = 8 * 1024 * 1024;
+
+// 进度事件发到发起导入的窗口；token 对应前端先插入的占位卡片
+pub struct ProgressSink {
+    pub label: String,
+    pub token: String,
+}
+
+// 正在写入缓存的占位 token；复制时据此拒绝残缺内容
+static ACTIVE_TOKENS: LazyLock<Mutex<HashMap<String, Option<Instant>>>> =
+    LazyLock::new(|| Mutex::new(HashMap::new()));
+// 导入完成后留一点时间给前端回填节点，避免“刚好完成”时复制到 pending 占位
+const FILL_GRACE: Duration = Duration::from_secs(2);
+
+fn activate(token: &str) {
+    let mut tokens = ACTIVE_TOKENS.lock().unwrap();
+    tokens.retain(|_, done| match done {
+        None => true,
+        Some(at) => at.elapsed() < FILL_GRACE,
+    });
+    tokens.insert(token.to_string(), None);
+}
+
+fn deactivate(token: &str) {
+    ACTIVE_TOKENS.lock().unwrap().remove(token);
+}
+
+fn complete(token: &str) {
+    if let Some(done) = ACTIVE_TOKENS.lock().unwrap().get_mut(token) {
+        *done = Some(Instant::now());
+    }
+}
+
+#[cfg(debug_assertions)]
+pub fn dev_begin(token: &str) {
+    activate(token);
+}
+
+#[cfg(debug_assertions)]
+pub fn dev_finish(token: &str, success: bool) {
+    if success {
+        complete(token);
+    } else {
+        deactivate(token);
+    }
+}
+
+pub fn is_importing(token: &str) -> bool {
+    let mut tokens = ACTIVE_TOKENS.lock().unwrap();
+    let active = match tokens.get(token) {
+        Some(None) => true,
+        Some(Some(at)) => at.elapsed() < FILL_GRACE,
+        None => false,
+    };
+    if !active {
+        tokens.remove(token);
+    }
+    active
+}
+
+// 导入期间占住 token；成功时保留宽限给前端回填，失败或中断时立即释放
+struct ActiveToken {
+    token: String,
+    finished: bool,
+}
+
+impl ActiveToken {
+    fn new(token: &str) -> Self {
+        activate(token);
+        Self {
+            token: token.to_string(),
+            finished: false,
+        }
+    }
+
+    fn finish(mut self) {
+        complete(&self.token);
+        self.finished = true;
+    }
+}
+
+impl Drop for ActiveToken {
+    fn drop(&mut self) {
+        if !self.finished {
+            deactivate(&self.token);
+        }
+    }
+}
 
 // 便笺路径 -> 这篇便笺里每个附件的引用次数；全局引用数由所有便笺相加得到
 #[derive(Default, Serialize, Deserialize)]
@@ -123,6 +212,24 @@ pub fn reference(key: &str) -> String {
     format!("{REF_PREFIX}{key}")
 }
 
+fn send_progress(app: &AppHandle, sink: &ProgressSink, done: u64, total: u64) {
+    #[derive(Clone, Serialize)]
+    struct Progress<'a> {
+        token: &'a str,
+        done: u64,
+        total: u64,
+    }
+    let _ = app.emit_to(
+        sink.label.as_str(),
+        "desknote-attachment-progress",
+        Progress {
+            token: &sink.token,
+            done,
+            total,
+        },
+    );
+}
+
 pub fn key_from_reference(src: &str) -> Option<&str> {
     let key = src.strip_prefix(REF_PREFIX)?;
     valid_key(key).then_some(key)
@@ -186,6 +293,18 @@ pub fn import(app: &AppHandle, data: &str) -> Result<String, String> {
     import_bytes(app, &bytes)
 }
 
+// 有占位卡片的一次性导入：导入期间挡住复制，成功后再留一点回填宽限
+pub fn import_tracked(app: &AppHandle, data: &str, token: Option<&str>) -> Result<String, String> {
+    let active = token.map(ActiveToken::new);
+    let result = import(app, data);
+    if let Some(active) = active {
+        if result.is_ok() {
+            active.finish();
+        }
+    }
+    result
+}
+
 pub fn import_bytes(app: &AppHandle, bytes: &[u8]) -> Result<String, String> {
     // 迁移缓存时挡住导入，避免文件写进刚被切走的旧目录
     let store = app.state::<Store>();
@@ -201,6 +320,7 @@ struct Upload {
     path: PathBuf,
     hash: u64,
     len: u64,
+    active: Option<ActiveToken>,
 }
 
 static UPLOADS: LazyLock<Mutex<HashMap<u64, Upload>>> =
@@ -209,7 +329,7 @@ static NEXT_UPLOAD: AtomicU64 = AtomicU64::new(1);
 // 正在进行的路径导入数；和 UPLOADS 一起挡住导入期间切换缓存目录
 static IMPORTING: AtomicU64 = AtomicU64::new(0);
 
-pub fn begin_upload(app: &AppHandle) -> Result<u64, String> {
+pub fn begin_upload(app: &AppHandle, token: Option<&str>) -> Result<u64, String> {
     // 登记上传和取目录在同一把锁里，切换目录不会和这次导入交错
     let store = app.state::<Store>();
     let guard = store.cache_dir.lock().unwrap();
@@ -230,6 +350,7 @@ pub fn begin_upload(app: &AppHandle) -> Result<u64, String> {
             path,
             hash: HASH_SEED,
             len: 0,
+            active: token.map(ActiveToken::new),
         },
     );
     drop(guard);
@@ -257,7 +378,7 @@ pub fn finish_upload(app: &AppHandle, id: u64) -> Result<StoredFile, String> {
     // 归档期间仍算“导入中”，切换目录会等它结束
     let store = app.state::<Store>();
     let guard = store.cache_dir.lock().unwrap();
-    let upload = UPLOADS
+    let mut upload = UPLOADS
         .lock()
         .unwrap()
         .remove(&id)
@@ -271,6 +392,9 @@ pub fn finish_upload(app: &AppHandle, id: u64) -> Result<StoredFile, String> {
             return Err(error);
         }
     };
+    if let Some(active) = upload.active.take() {
+        active.finish();
+    }
     let mime = file_mime(&guard.join(&key));
     Ok(StoredFile { key, mime })
 }
@@ -301,11 +425,19 @@ struct CachedFile {
 static FILES: Mutex<Vec<CachedFile>> = Mutex::new(Vec::new());
 const CACHED_FILES: usize = 256;
 
-pub fn import_path(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
+pub fn import_path(
+    app: &AppHandle,
+    path: &Path,
+    progress: Option<&ProgressSink>,
+) -> Result<StoredFile, String> {
+    let active = progress.map(|sink| ActiveToken::new(&sink.token));
     let meta = fs::metadata(path).map_err(|error| error.to_string())?;
     let len = meta.len();
     let modified = meta.modified().ok();
     if let Some((key, mime)) = cached_file(app, path, len, modified) {
+        if let Some(active) = active {
+            active.finish();
+        }
         return Ok(StoredFile { key, mime });
     }
     // 取目录和登记导入在同一把锁里，切换目录不会和这次导入交错
@@ -323,7 +455,13 @@ pub fn import_path(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
     ));
     let copied = fs::create_dir_all(&dir)
         .map_err(|error| error.to_string())
-        .and_then(|_| copy_into_cache(path, &temp, &dir));
+        .and_then(|_| {
+            copy_into_cache(path, &temp, &dir, &mut |done, total| {
+                if let Some(progress) = progress {
+                    send_progress(app, progress, done, total);
+                }
+            })
+        });
     IMPORTING.fetch_sub(1, Ordering::Relaxed);
     let key = match copied {
         Ok(key) => key,
@@ -334,11 +472,20 @@ pub fn import_path(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
     };
     let mime = file_mime(&dir.join(&key));
     remember_file(path, len, modified, &key, mime);
+    if let Some(active) = active {
+        active.finish();
+    }
     Ok(StoredFile { key, mime })
 }
 
 // 边读边写临时文件，顺便算出内容哈希；完成后按内容键归档
-fn copy_into_cache(source: &Path, temp: &Path, dir: &Path) -> Result<String, String> {
+fn copy_into_cache(
+    source: &Path,
+    temp: &Path,
+    dir: &Path,
+    progress: &mut dyn FnMut(u64, u64),
+) -> Result<String, String> {
+    let total = fs::metadata(source).map(|meta| meta.len()).unwrap_or(0);
     let mut source = fs::File::open(source).map_err(|error| error.to_string())?;
     let mut target = fs::OpenOptions::new()
         .write(true)
@@ -347,6 +494,8 @@ fn copy_into_cache(source: &Path, temp: &Path, dir: &Path) -> Result<String, Str
         .map_err(|error| error.to_string())?;
     let mut hash = HASH_SEED;
     let mut len = 0;
+    let mut reported = 0;
+    progress(0, total);
     let mut buffer = vec![0; 1 << 20];
     loop {
         let read = source
@@ -360,6 +509,13 @@ fn copy_into_cache(source: &Path, temp: &Path, dir: &Path) -> Result<String, Str
             .write_all(&buffer[..read])
             .map_err(|error| error.to_string())?;
         len += read as u64;
+        if len - reported >= PROGRESS_STEP || len == total {
+            progress(len, total);
+            reported = len;
+        }
+    }
+    if len != reported {
+        progress(len, total);
     }
     drop(target);
     commit_temp(dir, temp, hash, len)
@@ -996,14 +1152,51 @@ mod tests {
         fs::write(&source, b"hello stream").unwrap();
 
         let temp = dir.join(".import-1");
-        let first = copy_into_cache(&source, &temp, &dir).unwrap();
+        let mut ignore = |_: u64, _: u64| {};
+        let first = copy_into_cache(&source, &temp, &dir, &mut ignore).unwrap();
         assert_eq!(fs::read(dir.join(&first)).unwrap(), b"hello stream");
 
         let again = dir.join(".import-2");
-        assert_eq!(copy_into_cache(&source, &again, &dir).unwrap(), first);
+        assert_eq!(copy_into_cache(&source, &again, &dir, &mut ignore).unwrap(), first);
         assert!(!again.exists());
         // 只有源文件和归档后的附件
         assert_eq!(fs::read_dir(&dir).unwrap().count(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn active_token_blocks_copy_until_released() {
+        assert!(!is_importing("test-active"));
+        {
+            let _guard = ActiveToken::new("test-active");
+            assert!(is_importing("test-active"));
+        }
+        assert!(!is_importing("test-active"));
+    }
+
+    #[test]
+    fn finished_token_keeps_a_short_fill_grace() {
+        ActiveToken::new("test-grace").finish();
+        assert!(is_importing("test-grace"));
+    }
+
+    #[test]
+    fn streamed_import_reports_progress() {
+        let dir = temp_dir("progress");
+        let source = dir.join("source.bin");
+        let len = PROGRESS_STEP + 1;
+        fs::write(&source, vec![7u8; len as usize]).unwrap();
+        let temp = dir.join(".import-1");
+
+        let mut reports: Vec<(u64, u64)> = Vec::new();
+        copy_into_cache(&source, &temp, &dir, &mut |done, total| {
+            reports.push((done, total))
+        })
+        .unwrap();
+
+        assert_eq!(reports.first(), Some(&(0, len)));
+        assert_eq!(reports.last(), Some(&(len, len)));
+        assert_eq!(reports.len(), 3);
         let _ = fs::remove_dir_all(&dir);
     }
 

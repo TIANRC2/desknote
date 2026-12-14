@@ -38,6 +38,13 @@ struct OpenedNote {
     content: String,
 }
 
+#[derive(Serialize)]
+struct CopyResult {
+    complete: bool,
+    // 有附件还在写缓存：剪贴板没有改动，前端据此取消剪切
+    pending: bool,
+}
+
 const FILTER: &str = "网页便笺\0*.html;*.htm\0所有文件\0*.*\0\0";
 
 fn pick_path(save: bool, initial: &str) -> Option<PathBuf> {
@@ -76,18 +83,32 @@ fn pick_path(save: bool, initial: &str) -> Option<PathBuf> {
     Some(PathBuf::from(String::from_utf16_lossy(&buf[..len])))
 }
 
+const UNTITLED: &str = "无标题便笺";
+
 fn note_file_name(name: &str) -> String {
     let name = name.trim();
-    let name = if name.is_empty() {
-        "无标题便笺"
-    } else {
-        name
-    };
+    let name = if name.is_empty() { UNTITLED } else { name };
     if name.to_ascii_lowercase().ends_with(".html") {
         name.to_string()
     } else {
         format!("{name}.html")
     }
+}
+
+fn untitled_name_at(n: u32) -> String {
+    if n == 1 {
+        UNTITLED.to_string()
+    } else {
+        format!("{UNTITLED} ({n})")
+    }
+}
+
+// 每个窗口打开时取一个默认标题：第一个“无标题便笺”，之后依次编号，重名仍交给保存时处理
+static UNTITLED_SEQ: AtomicU32 = AtomicU32::new(0);
+
+#[tauri::command]
+fn untitled_name() -> String {
+    untitled_name_at(UNTITLED_SEQ.fetch_add(1, Ordering::Relaxed) + 1)
 }
 
 // 写便笺的同时更新附件引用；引用更新失败只记日志，不影响便笺本身
@@ -212,7 +233,27 @@ fn copy_selection(
     files: Vec<clipboard::ClipFile>,
     segments: Vec<deliver::Segment>,
     delete_on_paste: bool,
-) -> Result<bool, String> {
+    cut: bool,
+) -> Result<CopyResult, String> {
+    // 附件还在写缓存时不能写半份剪贴板，也不能记进剪贴栏
+    if files
+        .iter()
+        .any(|file| attachments::is_importing(&file.file))
+    {
+        hud::status(
+            &app,
+            if cut {
+                "附件保存中，剪切已取消"
+            } else {
+                "附件保存中，请稍后再复制"
+            },
+        );
+        return Ok(CopyResult {
+            complete: false,
+            pending: true,
+        });
+    }
+
     let payload = deliver::remember(
         &app,
         deliver::Payload {
@@ -235,19 +276,46 @@ fn copy_selection(
         payload,
         window.label().to_string(),
     );
-    Ok(complete)
+    Ok(CopyResult {
+        complete,
+        pending: false,
+    })
 }
 
 // 拖入或粘贴的文件先存进应用附件缓存，便笺里只留内容键
 #[tauri::command(async)]
-fn import_attachment(app: tauri::AppHandle, data: String) -> Result<String, String> {
-    attachments::import(&app, &data)
+fn import_attachment(
+    app: tauri::AppHandle,
+    data: String,
+    token: Option<String>,
+) -> Result<String, String> {
+    attachments::import_tracked(&app, &data, token.as_deref())
+}
+
+// 仅供开发版测试面板：手动让一个占位 token 一直保持“正在导入”
+#[tauri::command]
+fn dev_attachment(token: String, state: String) -> Result<(), String> {
+    #[cfg(debug_assertions)]
+    {
+        match state.as_str() {
+            "begin" => attachments::dev_begin(&token),
+            "success" => attachments::dev_finish(&token, true),
+            "fail" => attachments::dev_finish(&token, false),
+            _ => return Err("未知的测试状态".to_string()),
+        }
+        Ok(())
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (token, state);
+        Err("仅开发版可用".to_string())
+    }
 }
 
 // 大文件分块导入：前端每次送一块，后端边收边写，避免整份读进内存
 #[tauri::command(async)]
-fn begin_upload(app: tauri::AppHandle) -> Result<u64, String> {
-    attachments::begin_upload(&app)
+fn begin_upload(app: tauri::AppHandle, token: Option<String>) -> Result<u64, String> {
+    attachments::begin_upload(&app, token.as_deref())
 }
 
 #[tauri::command(async)]
@@ -268,8 +336,10 @@ fn abort_upload(id: u64) {
 #[tauri::command(async)]
 fn import_local_attachment(
     app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
     path: PathBuf,
     reference: bool,
+    token: Option<String>,
 ) -> Result<serde_json::Value, String> {
     if !path.is_absolute() {
         return Err("附件需要本地文件路径".to_string());
@@ -290,7 +360,11 @@ fn import_local_attachment(
     let stored = if reference {
         attachments::link_file(&app, &path)?
     } else {
-        attachments::import_path(&app, &path)?
+        let progress = token.map(|token| attachments::ProgressSink {
+            label: window.label().to_string(),
+            token,
+        });
+        attachments::import_path(&app, &path, progress.as_ref())?
     };
     if stored.mime.starts_with("image/") && size <= autoadd::IMAGE_LIMIT {
         return Ok(
@@ -695,6 +769,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             copy_selection,
             import_attachment,
+            dev_attachment,
             import_local_attachment,
             clipboard_file_paths,
             begin_upload,
@@ -725,6 +800,7 @@ pub fn run() {
             focus_window,
             hide_main,
             new_window,
+            untitled_name,
             app_version,
             choose_folder,
             settings::load_settings,
@@ -736,13 +812,20 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{cascade, note_file_name, safe_note_name};
+    use super::{cascade, note_file_name, safe_note_name, untitled_name_at};
 
     #[test]
     fn note_name_gets_html_extension() {
         assert_eq!(note_file_name(" 笔记 "), "笔记.html");
         assert_eq!(note_file_name("a.HTML"), "a.HTML");
         assert_eq!(note_file_name("  "), "无标题便笺.html");
+    }
+
+    #[test]
+    fn untitled_names_get_numbers() {
+        assert_eq!(untitled_name_at(1), "无标题便笺");
+        assert_eq!(untitled_name_at(2), "无标题便笺 (2)");
+        assert_eq!(untitled_name_at(12), "无标题便笺 (12)");
     }
 
     #[test]

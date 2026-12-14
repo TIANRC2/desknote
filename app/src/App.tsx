@@ -9,7 +9,12 @@ import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
 import { attachmentRefs } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
-import { autoAddedKey, autoAddedRange } from './extensions'
+import {
+  autoAddedKey,
+  autoAddedRange,
+  clearUploadProgress,
+  setUploadProgress,
+} from './extensions'
 import { copySelection, cutSelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
 import { rememberFile } from './file-cache'
@@ -20,6 +25,13 @@ import { SettingsSheet } from './SettingsSheet'
 import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
 import { applyAutoAdd, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
+import {
+  beginPending,
+  endPending,
+  failPending,
+  hasPending,
+  waitForPending,
+} from './pending'
 
 type FileRef = { path: string; name: string }
 type AutoAdd = { id: number; kind: 'image' | 'text' | 'file'; value: string }
@@ -118,9 +130,21 @@ function Notepad() {
   const findInputRef = useRef<HTMLInputElement>(null)
   // 和编辑器内容比对来判断是否有未保存修改：编辑器就绪时也会触发一次 onChange
   const savedHtmlRef = useRef('')
+  // 等待附件期间用户可能打开/改名/删掉便笺，保存要用当时的路径
+  const notePathRef = useRef<string | null>(null)
   // 处在托盘“退出”的逐个窗口流程中：确认后交给 Rust 继续，而不是按关闭设置隐藏
   const quitFlowRef = useRef(false)
   const [dirty, setDirty] = useState(false)
+  const [savingPending, setSavingPending] = useState(false)
+  const [closing, setClosing] = useState(false)
+  // 开发版测试面板：手动让一个占位附件停在保存中
+  const [testUpload, setTestUpload] = useState<{ token: string; name: string } | null>(null)
+  const testUploadRef = useRef<{ token: string; name: string } | null>(null)
+  const testUploadSeqRef = useRef(0)
+  // 一次只跑一个保存任务：Ctrl+S 等附件时再点保存/关窗会接到同一个任务上
+  const saveTaskRef = useRef<Promise<boolean> | null>(null)
+  const saveCancelRef = useRef(false)
+  const closingRef = useRef(false)
   // 收纳前的窗口尺寸和最大化状态，展开时还原
   const expandedSizeRef = useRef<PhysicalSize | null>(null)
   const expandedMaxRef = useRef(false)
@@ -140,6 +164,7 @@ function Notepad() {
       editor.commands.focus()
       savedHtmlRef.current = editor.getHTML()
       setDirty(false)
+      notePathRef.current = note.path
       setFile({ path: note.path, name: note.name })
     } catch (error) {
       console.error('open failed', error)
@@ -147,27 +172,55 @@ function Notepad() {
     }
   }, [])
 
-  const saveFile = useCallback(async () => {
-    const editor = editorRef.current
-    if (!editor) return false
-    const html = editor.getHTML()
-    try {
-      const path = await saveNoteFile(
-        html,
-        file?.path ?? null,
-        file?.name ?? untitledName ?? DEFAULT_NAME,
-        loadSaveDir() || null,
-      )
-      if (!path) return false
-      savedHtmlRef.current = html
-      setDirty(false)
-      setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
-      return true
-    } catch (error) {
-      console.error('save failed', error)
-      window.alert(`保存失败：${String(error)}`)
-      return false
-    }
+  const saveFile = useCallback((): Promise<boolean> => {
+    const running = saveTaskRef.current
+    if (running) return running
+
+    const pathBefore = notePathRef.current
+    const task = (async () => {
+      const editor = editorRef.current
+      if (!editor) return false
+      saveCancelRef.current = false
+
+      // 附件还在写缓存：等占位回填完再取 HTML，不能把 pending 键写进便笺
+      if (hasPending()) {
+        setSavingPending(true)
+        const failed = await waitForPending()
+        setSavingPending(false)
+        // 等的时候换了便笺，这段内容不属于原来的路径，放弃这次保存
+        if (saveCancelRef.current || failed || notePathRef.current !== pathBefore) {
+          return false
+        }
+      }
+
+      const current = editorRef.current
+      if (!current) return false
+      const html = current.getHTML()
+      try {
+        const path = await saveNoteFile(
+          html,
+          file?.path ?? null,
+          file?.name ?? untitledName ?? DEFAULT_NAME,
+          loadSaveDir() || null,
+        )
+        if (!path) return false
+        savedHtmlRef.current = html
+        setDirty(false)
+        notePathRef.current = path
+        setFile({ path, name: path.split(/[\\/]/).pop() ?? DEFAULT_NAME })
+        return true
+      } catch (error) {
+        console.error('save failed', error)
+        window.alert(`保存失败：${String(error)}`)
+        return false
+      }
+    })()
+
+    saveTaskRef.current = task
+    void task.finally(() => {
+      if (saveTaskRef.current === task) saveTaskRef.current = null
+    })
+    return task
   }, [file?.path, file?.name, untitledName])
 
   // 删除当前便笺：已保存的连本地文件一起删掉，编辑器原地清空成新便笺
@@ -185,6 +238,7 @@ function Notepad() {
     }
     editor.commands.clearContent(true)
     savedHtmlRef.current = editor.getHTML()
+    notePathRef.current = null
     setFile(null)
     setUntitledName(null)
     setEditingTitle(false)
@@ -215,6 +269,7 @@ function Notepad() {
     const extension = fullName.slice(displayName.length)
     try {
       const path = await invoke<string>('rename_note', { path: file.path, name: name + extension })
+      notePathRef.current = path
       setFile({ path, name: path.split(/[\\/]/).pop() ?? name })
     } catch (error) {
       console.error('rename failed', error)
@@ -289,8 +344,11 @@ function Notepad() {
       .onCloseRequested(event => {
         event.preventDefault()
         const editor = editorRef.current
-        if (editor && editor.getHTML() !== savedHtmlRef.current) setClosePrompt(true)
-        else void finishClose()
+        if (editor && (editor.getHTML() !== savedHtmlRef.current || hasPending())) {
+          setClosePrompt(true)
+        } else {
+          void finishClose()
+        }
       })
       .then(unlisten => {
         stop = unlisten
@@ -308,7 +366,7 @@ function Notepad() {
       () => {
         quitFlowRef.current = true
         const editor = editorRef.current
-        if (editor && editor.getHTML() !== savedHtmlRef.current) {
+        if (editor && (editor.getHTML() !== savedHtmlRef.current || hasPending())) {
           // 托盘退出的窗口常被别的程序挡住，交给 Rust 强制前置
           void invoke('focus_window')
           setClosePrompt(true)
@@ -324,6 +382,8 @@ function Notepad() {
   }, [finishClose])
 
   const cancelClose = () => {
+    // 用户不等附件保存了：正在等待的保存任务随后会自己放弃
+    if (saveTaskRef.current) saveCancelRef.current = true
     if (quitFlowRef.current) {
       quitFlowRef.current = false
       void invoke('quit_window_done', { proceed: false })
@@ -332,10 +392,129 @@ function Notepad() {
   }
 
   const saveAndClose = async () => {
-    if (!(await saveFile())) return
-    setClosePrompt(false)
-    void finishClose()
+    if (closingRef.current) return
+    closingRef.current = true
+    setClosing(true)
+    try {
+      const saved = await saveFile()
+      // 等待期间用户点了取消，就不再关闭
+      if (!saved || saveCancelRef.current) return
+      saveCancelRef.current = false
+      setClosePrompt(false)
+      void finishClose()
+    } finally {
+      closingRef.current = false
+      setClosing(false)
+    }
   }
+
+  const startTestUpload = () => {
+    const editor = editorRef.current
+    if (!editor || testUploadRef.current) return
+    const seq = ++testUploadSeqRef.current
+    const entry = { token: `pending/test/${seq}`, name: `test-upload-${seq}.bin` }
+    editor
+      .chain()
+      .focus()
+      .insertContent({
+        type: 'file',
+        attrs: { name: entry.name, size: 1024 * 1024, file: entry.token },
+      })
+      .run()
+    beginPending(entry.token)
+    setUploadProgress(editor, entry.token, 0.4)
+    void invoke('dev_attachment', { token: entry.token, state: 'begin' }).catch(error => {
+      console.error('dev upload begin failed', error)
+    })
+    testUploadRef.current = entry
+    setTestUpload(entry)
+  }
+
+  const finishTestUpload = useCallback(async (success: boolean) => {
+    const entry = testUploadRef.current
+    if (!entry) return
+    testUploadRef.current = null
+    setTestUpload(null)
+    const editor = editorRef.current
+    const token = entry.token
+
+    const findNode = () => {
+      let pos: number | null = null
+      editor?.state.doc.descendants((node, at) => {
+        if (node.type.name === 'file' && node.attrs.file === token) {
+          pos = at
+          return false
+        }
+        return true
+      })
+      return pos
+    }
+
+    const removeNode = () => {
+      if (!editor) return
+      const pos = findNode()
+      if (pos === null) return
+      const node = editor.state.doc.nodeAt(pos)
+      if (node) {
+        editor.view.dispatch(editor.state.tr.delete(pos, pos + node.nodeSize))
+      }
+      clearUploadProgress(editor, token)
+    }
+
+    if (!success) {
+      void invoke('dev_attachment', { token, state: 'fail' }).catch(() => {})
+      failPending(token)
+      removeNode()
+      window.setTimeout(() => window.alert('附件导入失败：模拟失败'), 0)
+      return
+    }
+
+    try {
+      const key = await invoke<string>('import_attachment', {
+        data: 'data:application/octet-stream;base64,AA==',
+      })
+      await invoke('dev_attachment', { token, state: 'success' })
+      if (editor) {
+        const pos = findNode()
+        if (pos !== null) {
+          const node = editor.state.doc.nodeAt(pos)
+          if (node) {
+            editor.view.dispatch(
+              editor.state.tr.setNodeMarkup(pos, undefined, {
+                ...node.attrs,
+                file: key,
+                mime: 'application/octet-stream',
+              }),
+            )
+          }
+        }
+        clearUploadProgress(editor, token)
+      }
+      // 节点换成真实 key 后再结束等待，延迟保存会读到新 HTML
+      endPending(token)
+    } catch (error) {
+      console.error('dev upload finish failed', error)
+      void invoke('dev_attachment', { token, state: 'fail' }).catch(() => {})
+      failPending(token)
+      removeNode()
+      window.setTimeout(() => window.alert(`测试附件处理失败：${String(error)}`), 0)
+    }
+  }, [])
+
+  useEffect(() => {
+    if (!import.meta.env.DEV) return
+    const onKey = (event: KeyboardEvent) => {
+      if (event.key === 'F8') {
+        event.preventDefault()
+        void finishTestUpload(true)
+      } else if (event.key === 'F9') {
+        event.preventDefault()
+        void finishTestUpload(false)
+      }
+    }
+    document.addEventListener('keydown', onKey, true)
+    return () => document.removeEventListener('keydown', onKey, true)
+  }, [finishTestUpload])
 
   const discardAndClose = () => {
     // 主窗口只是隐藏到后台，编辑器实例还在，需要把内容回滚到上次保存的版本
@@ -375,6 +554,14 @@ function Notepad() {
     editorRef.current = editor
     savedHtmlRef.current = editor?.getHTML() ?? ''
   }, [])
+
+  // 新便笺按开窗顺序取名：第一个“无标题便笺”，之后 (2)、(3)…；删空回到新便笺时再取一个
+  useEffect(() => {
+    if (!isTauri() || file) return
+    void invoke<string>('untitled_name')
+      .then(name => setUntitledName(current => current ?? name))
+      .catch(error => console.error('untitled name failed', error))
+  }, [file])
 
   useEffect(() => {
     void applyHotkeys()
@@ -423,6 +610,7 @@ function Notepad() {
           const nodes = items.map((item, index) => {
             const token = pendingFileKey(event.payload.id, index)
             copiedFilesRef.current.set(token, item)
+            beginPending(token)
             return editor.schema.nodes.file.create({
               name: item.name,
               size: item.size,
@@ -507,8 +695,21 @@ function Notepad() {
         const prefix = `pending/${id}/`
         const forget = () => {
           for (const key of copiedFilesRef.current.keys()) {
-            if (key.startsWith(prefix)) copiedFilesRef.current.delete(key)
+            if (key.startsWith(prefix)) {
+              copiedFilesRef.current.delete(key)
+              endPending(key)
+            }
           }
+        }
+        // 先在缓存里结束这些条目；占位被删掉时保存也不能一直等
+        for (const file of files) {
+          const token = pendingFileKey(id, file.index)
+          if (file.failed) failPending(token)
+          else endPending(token)
+        }
+        if (files.some(file => file.failed)) {
+          // 等当前事件处理完再弹，别挡住节点回填
+          window.setTimeout(() => window.alert('有附件保存失败，未加入便笺'), 0)
         }
         const range = autoAddedRange(editor.state, id)
         if (!range) {
@@ -884,7 +1085,7 @@ function Notepad() {
               <ToolbarTitle
                 key="title"
                 title={displayName}
-                subtitle={dirty ? '未保存' : undefined}
+                subtitle={closing || savingPending ? '保存中' : dirty ? '未保存' : undefined}
                 onDoubleClick={startTitleEdit}
               />
             ),
@@ -1059,7 +1260,13 @@ function Notepad() {
         onOpenChange={open => {
           if (!open) cancelClose()
         }}
-        title="内容尚未保存"
+        title={
+          closing || savingPending
+            ? '正在保存'
+            : hasPending()
+              ? '附件还在保存'
+              : '内容尚未保存'
+        }
         size="md"
         closeButton={false}
         dismissible={false}
@@ -1068,16 +1275,33 @@ function Notepad() {
             <Button variant="glass" onClick={cancelClose}>
               取消
             </Button>
-            <Button variant="glass" destructive onClick={discardAndClose}>
+            <Button
+              variant="glass"
+              destructive
+              disabled={closing || savingPending}
+              onClick={discardAndClose}
+            >
               不保存
             </Button>
-            <Button variant="filled" onClick={() => void saveAndClose()}>
-              保存并关闭
+            <Button
+              variant="filled"
+              disabled={closing}
+              onClick={() => void saveAndClose()}
+            >
+              {closing ? '保存中…' : hasPending() ? '后台保存并关闭' : '保存并关闭'}
             </Button>
           </>
         }
       >
-        <p className="close-prompt-text">便笺里还有未保存的内容，要先保存吗？</p>
+        <p className="close-prompt-text">
+          {closing && savingPending
+            ? '附件保存中，完成后会保存并关闭。'
+            : hasPending()
+              ? '附件还在保存，确认后会等附件写完再保存并关闭。'
+              : closing
+                ? '正在保存…'
+                : '便笺里还有未保存的内容，要先保存吗？'}
+        </p>
       </Modal>
 
       <Modal
@@ -1138,6 +1362,32 @@ function Notepad() {
       >
         <p className="close-prompt-text">更新会重启应用，未保存的内容会丢失。要先保存吗？</p>
       </Modal>
+
+      {import.meta.env.DEV ? (
+        <div className="dev-upload-test">
+          <strong>附件上传测试</strong>
+          <button type="button" onClick={startTestUpload} disabled={!!testUpload}>
+            开始上传
+          </button>
+          <button
+            type="button"
+            onClick={() => void finishTestUpload(true)}
+            disabled={!testUpload}
+          >
+            上传成功 (F8)
+          </button>
+          <button
+            type="button"
+            onClick={() => void finishTestUpload(false)}
+            disabled={!testUpload}
+          >
+            上传失败 (F9)
+          </button>
+          <span className="dev-test-status">
+            {testUpload ? `等待：${testUpload.name}` : '空闲'}
+          </span>
+        </div>
+      ) : null}
     </div>
   )
 }

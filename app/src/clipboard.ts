@@ -31,6 +31,9 @@ export type ClipboardPayload = {
   segments: ClipboardSegment[]
 }
 
+// pending：有附件还在写缓存，剪贴板没有改动，复制/剪切要等它完成
+export type CopyOutcome = { complete: boolean; pending: boolean }
+
 export function isTauri() {
   return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
 }
@@ -289,6 +292,7 @@ export async function copyImage(src: string): Promise<void> {
       files: [],
       segments: [],
       deleteOnPaste: false,
+      cut: false,
     })
     return
   }
@@ -301,7 +305,10 @@ export async function copyImage(src: string): Promise<void> {
 export async function cutSelection(editor: Editor): Promise<void> {
   const pending = captureDeletion(editor)
   if (!pending.ranges.length) return
-  if (!(await copySelection(editor, true))) {
+  const outcome = await copySelection(editor, true)
+  // 附件还在保存：后端已经提示，剪切取消，原文保留
+  if (outcome.pending) return
+  if (!outcome.complete) {
     window.alert('图片或附件没有完整写进剪贴板，内容已保留')
     return
   }
@@ -312,20 +319,22 @@ export async function cutSelection(editor: Editor): Promise<void> {
 
 // 返回是否完整写入了图片和附件；剪切据此决定能不能删原内容。
 // cut=true 表示剪切自己已经删了，不必等对方粘贴再删
-export async function copySelection(editor: Editor, cut = false): Promise<boolean> {
+export async function copySelection(editor: Editor, cut = false): Promise<CopyOutcome> {
   const payload = getSelectionPayload(editor)
-  if (!payload) return true
+  if (!payload) return { complete: true, pending: false }
 
   if (isTauri()) {
-    pendingCut = null
     const plan = !cut && loadDeleteOnPaste() ? captureDeletion(editor) : null
-    const complete = await invoke<boolean>('copy_selection', {
+    const result = await invoke<CopyOutcome>('copy_selection', {
       ...payload,
       deleteOnPaste: plan !== null,
+      cut,
     })
+    // 被拦截时剪贴板没变，之前的待删除计划继续有效
+    if (result.pending) return { complete: false, pending: true }
     // 复制后便笺内容变了就不按旧位置删，deleteCaptured 会自己判断
-    pendingCut = complete && plan?.ranges.length ? plan : null
-    return complete
+    pendingCut = result.complete && plan?.ranges.length ? plan : null
+    return { complete: result.complete, pending: false }
   }
 
   const item = new ClipboardItem({
@@ -335,9 +344,12 @@ export async function copySelection(editor: Editor, cut = false): Promise<boolea
 
   try {
     await navigator.clipboard.write([item])
-    return true
+    return { complete: true, pending: false }
   } catch {
     await navigator.clipboard.writeText(payload.text)
-    return payload.images.length === 0 && payload.files.length === 0
+    return {
+      complete: payload.images.length === 0 && payload.files.length === 0,
+      pending: false,
+    }
   }
 }

@@ -546,31 +546,37 @@ fn importable(paths: &[PathBuf], reference: bool) -> Vec<(PathBuf, String, u64, 
 
 // 后台导入文件；完成后按 id 回填前端先占位的条目，图片文件会被换成图片
 fn import_files(app: &AppHandle, label: &str, id: u64, paths: &[(PathBuf, u64)], reference: bool) {
-    let store = if reference {
-        attachments::link_file
-    } else {
-        attachments::import_path
-    };
     let files: Vec<serde_json::Value> = paths
         .iter()
         .enumerate()
-        .map(|(index, (path, size))| match store(app, path) {
-            Ok(stored) if stored.mime.starts_with("image/") && *size <= IMAGE_LIMIT => {
-                serde_json::json!({
+        .map(|(index, (path, size))| {
+            let stored = if reference {
+                attachments::link_file(app, path)
+            } else {
+                let progress = attachments::ProgressSink {
+                    label: label.to_string(),
+                    token: format!("pending/{id}/{index}"),
+                };
+                attachments::import_path(app, path, Some(&progress))
+            };
+            match stored {
+                Ok(stored) if stored.mime.starts_with("image/") && *size <= IMAGE_LIMIT => {
+                    serde_json::json!({
+                        "index": index,
+                        "type": "image",
+                        "src": attachments::reference(&stored.key),
+                    })
+                }
+                Ok(stored) => serde_json::json!({
                     "index": index,
-                    "type": "image",
-                    "src": attachments::reference(&stored.key),
-                })
-            }
-            Ok(stored) => serde_json::json!({
-                "index": index,
-                "type": "file",
-                "file": stored.key,
-                "mime": stored.mime,
-            }),
-            Err(error) => {
-                log::error!("自动添加文件保存失败: {error}");
-                serde_json::json!({ "index": index, "failed": true })
+                    "type": "file",
+                    "file": stored.key,
+                    "mime": stored.mime,
+                }),
+                Err(error) => {
+                    log::error!("自动添加文件保存失败: {error}");
+                    serde_json::json!({ "index": index, "failed": true })
+                }
             }
         })
         .collect();

@@ -16,6 +16,7 @@ import {
   LineMarks,
   SelectableImage,
   SelectedImages,
+  UploadProgress,
   excludeTextRange,
   extraTextRanges,
   imagePosFromDom,
@@ -23,6 +24,8 @@ import {
   selectedImagePositions,
   selectedImagesKey,
   setImageSelection,
+  setUploadProgress,
+  clearUploadProgress,
 } from './extensions'
 import { SearchHighlight } from './search'
 import { selectionInfo } from './editor-utils'
@@ -31,6 +34,7 @@ import { attachmentRef, fileToDataUrl, imageSrc, isImageFile } from './image'
 import { findFile, rememberFile } from './file-cache'
 import type { StoredFileRef } from './file-cache'
 import { loadReferenceAttachments } from './settings'
+import { beginPending, endPending, failPending } from './pending'
 import { consumePendingCut, copyImage, copySelection, cutSelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
 import { listen, TauriEvent } from '@tauri-apps/api/event'
@@ -54,12 +58,17 @@ const FILE_LIMIT = 1024 * 1024 * 1024
 // 大文件按块传给后端，整份编码成 data URI 会先撑爆前端内存
 const UPLOAD_CHUNK = 8 * 1024 * 1024
 
-async function uploadFile(file: File): Promise<string> {
-  const id = await invoke<number>('begin_upload')
+async function uploadFile(
+  file: File,
+  token: string,
+  onProgress?: (ratio: number) => void,
+): Promise<string> {
+  const id = await invoke<number>('begin_upload', { token })
   try {
     for (let offset = 0; offset < file.size; offset += UPLOAD_CHUNK) {
       const url = await fileToDataUrl(file.slice(offset, offset + UPLOAD_CHUNK))
       await invoke('append_upload', { id, data: url.slice(url.indexOf(',') + 1) })
+      onProgress?.(Math.min(1, (offset + UPLOAD_CHUNK) / file.size))
     }
     const stored = await invoke<{ key: string }>('finish_upload', { id })
     return stored.key
@@ -96,6 +105,7 @@ const extensions = [
   AutoAdded,
   LineMarks,
   SearchHighlight,
+  UploadProgress,
 ]
 
 export function Editor({
@@ -201,6 +211,7 @@ export function Editor({
         })),
       )
       .run()
+    tokens.forEach(beginPending)
 
     // 占位节点可能被删除或随便笺切换消失，找不到就跳过
     const findPending = (token: string) => {
@@ -216,6 +227,7 @@ export function Editor({
     }
 
     const fill = (token: string, stored: StoredFileRef) => {
+      endPending(token)
       const current = editorRef.current
       const pos = findPending(token)
       if (!current || pos === null) return
@@ -238,14 +250,19 @@ export function Editor({
         })
       }
       current.view.dispatch(tr)
+      clearUploadProgress(current, token)
     }
 
     const remove = (token: string) => {
+      failPending(token)
       const current = editorRef.current
       const pos = findPending(token)
       if (!current || pos === null) return
       const node = current.state.doc.nodeAt(pos)
-      if (node) current.view.dispatch(current.state.tr.delete(pos, pos + node.nodeSize))
+      if (node) {
+        current.view.dispatch(current.state.tr.delete(pos, pos + node.nodeSize))
+        clearUploadProgress(current, token)
+      }
     }
 
     const fail = (token: string, error: unknown) => {
@@ -254,10 +271,19 @@ export function Editor({
       window.alert(`附件导入失败：${String(error)}`)
     }
 
+    const reportProgress = (token: string, ratio: number) => {
+      const current = editorRef.current
+      if (current) setUploadProgress(current, token, ratio)
+    }
+
     for (const [index, file] of accepted.entries()) {
       const token = tokens[index]
       if (typeof file === 'string') {
-        void invoke<StoredFileRef>('import_local_attachment', { path: file, reference })
+        void invoke<StoredFileRef>('import_local_attachment', {
+          path: file,
+          reference,
+          token,
+        })
           .then(stored => fill(token, stored))
           .catch(error => fail(token, error))
         continue
@@ -282,8 +308,10 @@ export function Editor({
       }
       const imported =
         file.size > IMAGE_LIMIT
-          ? uploadFile(file)
-          : fileToDataUrl(file).then(data => invoke<string>('import_attachment', { data }))
+          ? uploadFile(file, token, ratio => reportProgress(token, ratio))
+          : fileToDataUrl(file).then(data =>
+              invoke<string>('import_attachment', { data, token }),
+            )
       void imported
         .then(key => {
           const name = file.name || '文件'
@@ -455,6 +483,23 @@ export function Editor({
       const ed = editorRef.current
       if (ed) void copySelection(ed).catch(error => console.error('copy failed', error))
     }).then(unlisten => {
+      stop = unlisten
+    })
+    return () => stop?.()
+  }, [])
+
+  // 后端复制路径导入的大文件时按字节数上报进度，用来填充占位卡片
+  useEffect(() => {
+    if (!isTauri()) return
+    let stop: (() => void) | undefined
+    void listen<{ token: string; done: number; total: number }>(
+      'desknote-attachment-progress',
+      event => {
+        const ed = editorRef.current
+        const { token, done, total } = event.payload
+        if (ed && total > 0) setUploadProgress(ed, token, done / total)
+      },
+    ).then(unlisten => {
       stop = unlisten
     })
     return () => stop?.()
