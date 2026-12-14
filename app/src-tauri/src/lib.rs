@@ -292,26 +292,6 @@ fn import_attachment(
     attachments::import_tracked(&app, &data, token.as_deref())
 }
 
-// 仅供开发版测试面板：手动让一个占位 token 一直保持“正在导入”
-#[tauri::command]
-fn dev_attachment(token: String, state: String) -> Result<(), String> {
-    #[cfg(debug_assertions)]
-    {
-        match state.as_str() {
-            "begin" => attachments::dev_begin(&token),
-            "success" => attachments::dev_finish(&token, true),
-            "fail" => attachments::dev_finish(&token, false),
-            _ => return Err("未知的测试状态".to_string()),
-        }
-        Ok(())
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = (token, state);
-        Err("仅开发版可用".to_string())
-    }
-}
-
 // 大文件分块导入：前端每次送一块，后端边收边写，避免整份读进内存
 #[tauri::command(async)]
 fn begin_upload(app: tauri::AppHandle, token: Option<String>) -> Result<u64, String> {
@@ -769,7 +749,6 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             copy_selection,
             import_attachment,
-            dev_attachment,
             import_local_attachment,
             clipboard_file_paths,
             begin_upload,

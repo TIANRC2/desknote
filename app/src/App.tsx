@@ -9,12 +9,7 @@ import type { Editor as TiptapEditor } from '@tiptap/core'
 import { Editor } from './Editor'
 import { attachmentRefs } from './editor-utils'
 import type { SelectionInfo } from './editor-utils'
-import {
-  autoAddedKey,
-  autoAddedRange,
-  clearUploadProgress,
-  setUploadProgress,
-} from './extensions'
+import { autoAddedKey, autoAddedRange } from './extensions'
 import { copySelection, cutSelection, isTauri } from './clipboard'
 import type { ClipboardPayload } from './clipboard'
 import { rememberFile } from './file-cache'
@@ -137,10 +132,6 @@ function Notepad() {
   const [dirty, setDirty] = useState(false)
   const [savingPending, setSavingPending] = useState(false)
   const [closing, setClosing] = useState(false)
-  // 开发版测试面板：手动让一个占位附件停在保存中
-  const [testUpload, setTestUpload] = useState<{ token: string; name: string } | null>(null)
-  const testUploadRef = useRef<{ token: string; name: string } | null>(null)
-  const testUploadSeqRef = useRef(0)
   // 一次只跑一个保存任务：Ctrl+S 等附件时再点保存/关窗会接到同一个任务上
   const saveTaskRef = useRef<Promise<boolean> | null>(null)
   const saveCancelRef = useRef(false)
@@ -407,114 +398,6 @@ function Notepad() {
       setClosing(false)
     }
   }
-
-  const startTestUpload = () => {
-    const editor = editorRef.current
-    if (!editor || testUploadRef.current) return
-    const seq = ++testUploadSeqRef.current
-    const entry = { token: `pending/test/${seq}`, name: `test-upload-${seq}.bin` }
-    editor
-      .chain()
-      .focus()
-      .insertContent({
-        type: 'file',
-        attrs: { name: entry.name, size: 1024 * 1024, file: entry.token },
-      })
-      .run()
-    beginPending(entry.token)
-    setUploadProgress(editor, entry.token, 0.4)
-    void invoke('dev_attachment', { token: entry.token, state: 'begin' }).catch(error => {
-      console.error('dev upload begin failed', error)
-    })
-    testUploadRef.current = entry
-    setTestUpload(entry)
-  }
-
-  const finishTestUpload = useCallback(async (success: boolean) => {
-    const entry = testUploadRef.current
-    if (!entry) return
-    testUploadRef.current = null
-    setTestUpload(null)
-    const editor = editorRef.current
-    const token = entry.token
-
-    const findNode = () => {
-      let pos: number | null = null
-      editor?.state.doc.descendants((node, at) => {
-        if (node.type.name === 'file' && node.attrs.file === token) {
-          pos = at
-          return false
-        }
-        return true
-      })
-      return pos
-    }
-
-    const removeNode = () => {
-      if (!editor) return
-      const pos = findNode()
-      if (pos === null) return
-      const node = editor.state.doc.nodeAt(pos)
-      if (node) {
-        editor.view.dispatch(editor.state.tr.delete(pos, pos + node.nodeSize))
-      }
-      clearUploadProgress(editor, token)
-    }
-
-    if (!success) {
-      void invoke('dev_attachment', { token, state: 'fail' }).catch(() => {})
-      failPending(token)
-      removeNode()
-      window.setTimeout(() => window.alert('附件导入失败：模拟失败'), 0)
-      return
-    }
-
-    try {
-      const key = await invoke<string>('import_attachment', {
-        data: 'data:application/octet-stream;base64,AA==',
-      })
-      await invoke('dev_attachment', { token, state: 'success' })
-      if (editor) {
-        const pos = findNode()
-        if (pos !== null) {
-          const node = editor.state.doc.nodeAt(pos)
-          if (node) {
-            editor.view.dispatch(
-              editor.state.tr.setNodeMarkup(pos, undefined, {
-                ...node.attrs,
-                file: key,
-                mime: 'application/octet-stream',
-              }),
-            )
-          }
-        }
-        clearUploadProgress(editor, token)
-      }
-      // 节点换成真实 key 后再结束等待，延迟保存会读到新 HTML
-      endPending(token)
-    } catch (error) {
-      console.error('dev upload finish failed', error)
-      void invoke('dev_attachment', { token, state: 'fail' }).catch(() => {})
-      failPending(token)
-      removeNode()
-      window.setTimeout(() => window.alert(`测试附件处理失败：${String(error)}`), 0)
-    }
-  }, [])
-
-  useEffect(() => {
-    if (!import.meta.env.DEV) return
-    const onKey = (event: KeyboardEvent) => {
-      if (event.key === 'F8') {
-        event.preventDefault()
-        void finishTestUpload(true)
-      } else if (event.key === 'F9') {
-        event.preventDefault()
-        void finishTestUpload(false)
-      }
-    }
-    document.addEventListener('keydown', onKey, true)
-    return () => document.removeEventListener('keydown', onKey, true)
-  }, [finishTestUpload])
 
   const discardAndClose = () => {
     // 主窗口只是隐藏到后台，编辑器实例还在，需要把内容回滚到上次保存的版本
@@ -1362,32 +1245,6 @@ function Notepad() {
       >
         <p className="close-prompt-text">更新会重启应用，未保存的内容会丢失。要先保存吗？</p>
       </Modal>
-
-      {import.meta.env.DEV ? (
-        <div className="dev-upload-test">
-          <strong>附件上传测试</strong>
-          <button type="button" onClick={startTestUpload} disabled={!!testUpload}>
-            开始上传
-          </button>
-          <button
-            type="button"
-            onClick={() => void finishTestUpload(true)}
-            disabled={!testUpload}
-          >
-            上传成功 (F8)
-          </button>
-          <button
-            type="button"
-            onClick={() => void finishTestUpload(false)}
-            disabled={!testUpload}
-          >
-            上传失败 (F9)
-          </button>
-          <span className="dev-test-status">
-            {testUpload ? `等待：${testUpload.name}` : '空闲'}
-          </span>
-        </div>
-      ) : null}
     </div>
   )
 }

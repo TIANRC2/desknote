@@ -51,20 +51,6 @@ fn complete(token: &str) {
     }
 }
 
-#[cfg(debug_assertions)]
-pub fn dev_begin(token: &str) {
-    activate(token);
-}
-
-#[cfg(debug_assertions)]
-pub fn dev_finish(token: &str, success: bool) {
-    if success {
-        complete(token);
-    } else {
-        deactivate(token);
-    }
-}
-
 pub fn is_importing(token: &str) -> bool {
     let mut tokens = ACTIVE_TOKENS.lock().unwrap();
     let active = match tokens.get(token) {
