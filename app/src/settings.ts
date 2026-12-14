@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from './clipboard'
+import { isTauri } from './env'
 
 export type CloseBehavior = 'background' | 'quit'
 

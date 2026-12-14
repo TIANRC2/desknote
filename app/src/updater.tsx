@@ -2,7 +2,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { ReactNode } from 'react'
 import { check } from '@tauri-apps/plugin-updater'
 import type { Update } from '@tauri-apps/plugin-updater'
-import { isTauri } from './clipboard'
+import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
+import { isTauri } from './env'
 
 export type UpdatePhase = 'idle' | 'checking' | 'available' | 'downloading' | 'ready'
 
@@ -83,7 +84,9 @@ export function UpdaterProvider({ children }: { children: ReactNode }) {
   }, [update])
 
   useEffect(() => {
-    if (!import.meta.env.PROD) return
+    if (!import.meta.env.PROD || !isTauri()) return
+    // 只有主窗口检查更新；每个便笺窗口都查一次只会多出几次同样的请求
+    if (getCurrentWebviewWindow().label !== 'main') return
     void checkNow()
   }, [checkNow])
 

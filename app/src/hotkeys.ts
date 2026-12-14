@@ -1,5 +1,5 @@
 import { invoke } from '@tauri-apps/api/core'
-import { isTauri } from './clipboard'
+import { isTauri } from './env'
 import { persistSettings } from './settings'
 
 export const DEFAULT_COPY = 'Ctrl+Alt+Shift+C'

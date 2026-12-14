@@ -6,7 +6,7 @@ import type {
 import { Button, ContextMenu, Menu, Modal, SearchField } from 'glisse'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
-import { isTauri } from './clipboard'
+import { isTauri } from './env'
 import { imageSrc, normalizeAttachmentSrc } from './image'
 import { loadSaveDir, saveSaveDir } from './settings'
 

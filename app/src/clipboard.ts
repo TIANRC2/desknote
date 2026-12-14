@@ -1,6 +1,7 @@
 import type { Editor } from '@tiptap/core'
 import { DOMSerializer } from '@tiptap/pm/model'
 import { invoke } from '@tauri-apps/api/core'
+import { isTauri } from './env'
 import {
   captureDeletion,
   deleteCaptured,
@@ -33,10 +34,6 @@ export type ClipboardPayload = {
 
 // pending：有附件还在写缓存，剪贴板没有改动，复制/剪切要等它完成
 export type CopyOutcome = { complete: boolean; pending: boolean }
-
-export function isTauri() {
-  return typeof window !== 'undefined' && '__TAURI_INTERNALS__' in window
-}
 
 // 最近一次复制出去的选区；对方粘贴后按它删原文
 let pendingCut: DeletionPlan | null = null

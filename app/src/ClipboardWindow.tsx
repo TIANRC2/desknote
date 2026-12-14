@@ -3,7 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
 import { getCurrentWindow } from '@tauri-apps/api/window'
 import { Button, Glass, ScrollArea } from 'glisse'
-import { isTauri } from './clipboard'
+import { isTauri } from './env'
 import { loadHotkeys } from './hotkeys'
 import { SpringScrollbar } from './SpringScrollbar'
 

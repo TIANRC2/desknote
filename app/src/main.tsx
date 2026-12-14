@@ -1,29 +1,36 @@
 import { createRoot } from 'react-dom/client'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import './styles.css'
-import App from './App.tsx'
-import { Overview } from './Overview.tsx'
-import { UpdaterProvider } from './updater.tsx'
-import { Hud } from './Hud.tsx'
-import { ClipboardWindow } from './ClipboardWindow.tsx'
 import { hydrateSettings } from './settings.ts'
 
 const label =
   '__TAURI_INTERNALS__' in window ? getCurrentWebviewWindow().label : ''
 
-// 先把磁盘上的设置读回 localStorage，组件里才能同步取用
-void hydrateSettings().finally(() => {
-  createRoot(document.getElementById('root')!).render(
-    label === 'hud' ? (
-      <Hud />
-    ) : label === 'clipboard' ? (
-      <ClipboardWindow />
-    ) : label === 'overview' ? (
-      <Overview />
-    ) : (
+// 每个窗口只加载自己需要的代码，HUD、剪贴板这些轻量窗口不拉编辑器和总览
+async function bootstrap() {
+  // 先把磁盘上的设置读回 localStorage，组件里才能同步取用
+  await hydrateSettings()
+  const root = createRoot(document.getElementById('root')!)
+  if (label === 'hud') {
+    const { Hud } = await import('./Hud.tsx')
+    root.render(<Hud />)
+  } else if (label === 'clipboard') {
+    const { ClipboardWindow } = await import('./ClipboardWindow.tsx')
+    root.render(<ClipboardWindow />)
+  } else if (label === 'overview') {
+    const { Overview } = await import('./Overview.tsx')
+    root.render(<Overview />)
+  } else {
+    const [{ default: App }, { UpdaterProvider }] = await Promise.all([
+      import('./App.tsx'),
+      import('./updater.tsx'),
+    ])
+    root.render(
       <UpdaterProvider>
         <App />
-      </UpdaterProvider>
-    ),
-  )
-})
+      </UpdaterProvider>,
+    )
+  }
+}
+
+void bootstrap().catch(error => console.error('启动失败', error))
