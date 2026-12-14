@@ -13,6 +13,7 @@
     "windows": [
       {
         "title": "Desknote",
+        "visible": false,
         "width": 1040,
         "height": 860,
         "minWidth": 640,

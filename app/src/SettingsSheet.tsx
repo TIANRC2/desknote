@@ -62,6 +62,8 @@ export function SettingsSheet({
     download: downloadUpdate,
   } = useUpdater()
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
+  const [autostart, setAutostart] = useState(false)
+  const [autostartError, setAutostartError] = useState('')
   const [autoAddImage, setAutoAddImage] = useState(loadAutoAddImage)
   const [autoAddText, setAutoAddText] = useState(loadAutoAddText)
   const [autoAddFile, setAutoAddFile] = useState(loadAutoAddFile)
@@ -120,6 +122,10 @@ export function SettingsSheet({
         .finally(() => setCacheBusy(false))
       invoke<string>('app_version')
         .then(setVersion)
+        .catch(() => {})
+      setAutostartError('')
+      invoke<boolean>('autostart_enabled')
+        .then(setAutostart)
         .catch(() => {})
     }
   }, [open])
@@ -315,7 +321,25 @@ export function SettingsSheet({
                 }}
               />
             </div>
+
+            <div className="settings-row">
+              <span className="settings-label">开机自启</span>
+              <Switch
+                data-lg-no-drag
+                aria-label="开机自启"
+                checked={autostart}
+                onCheckedChange={next => {
+                  setAutostart(next)
+                  setAutostartError('')
+                  invoke('set_autostart', { enabled: next }).catch((reason: unknown) => {
+                    setAutostart(!next)
+                    setAutostartError(String(reason))
+                  })
+                }}
+              />
+            </div>
           </div>
+          {autostartError ? <p className="settings-error">{autostartError}</p> : null}
         </section>
 
         <section className="settings-group" aria-labelledby="settings-auto">

@@ -14,6 +14,7 @@ use serde::Serialize;
 use tauri::menu::{Menu, MenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{Emitter, Manager};
+use tauri_plugin_autostart::ManagerExt;
 use windows::Win32::System::Com::{
     CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx,
     CoTaskMemFree, CoUninitialize,
@@ -631,6 +632,23 @@ fn hide_main(app: tauri::AppHandle) {
     }
 }
 
+// 开机自启写当前用户的注册表 Run 项，不需要管理员权限
+#[tauri::command]
+fn autostart_enabled(app: tauri::AppHandle) -> bool {
+    app.autolaunch().is_enabled().unwrap_or(false)
+}
+
+#[tauri::command]
+fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    let manager = app.autolaunch();
+    if enabled {
+        manager.enable()
+    } else {
+        manager.disable()
+    }
+    .map_err(|error| error.to_string())
+}
+
 #[tauri::command]
 fn app_version() -> String {
     env!("CARGO_PKG_VERSION").to_string()
@@ -724,6 +742,11 @@ pub fn run() {
             show_main(app)
         }))
         .plugin(tauri_plugin_updater::Builder::new().build())
+        .plugin(
+            tauri_plugin_autostart::Builder::new()
+                .arg("--autostart")
+                .build(),
+        )
         // 便笺里的图片存成 attachment://<内容键>，显示时由这里从附件缓存读出
         .register_uri_scheme_protocol("attachment", |ctx, request| {
             attachments::protocol(ctx.app_handle(), &request)
@@ -744,6 +767,10 @@ pub fn run() {
                 log::error!("托盘图标创建失败: {error}");
             }
             deliver::listen(app.handle().clone());
+            // 开机自启带着 --autostart 启动时只驻留托盘，不弹窗口
+            if !std::env::args().any(|arg| arg == "--autostart") {
+                show_main(app.handle());
+            }
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -781,6 +808,8 @@ pub fn run() {
             new_window,
             untitled_name,
             app_version,
+            autostart_enabled,
+            set_autostart,
             choose_folder,
             settings::load_settings,
             settings::save_settings
