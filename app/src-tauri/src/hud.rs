@@ -92,6 +92,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
                         text.clear();
                         if let Some(win) = &window {
                             let _ = win.hide();
+                            crate::webview_mem::suspend(win);
                         }
                     } else if let Some(win) = window.take() {
                         let _ = win.destroy();
@@ -117,6 +118,7 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
             if text.is_empty() {
                 let _ = win.hide();
             } else if ready {
+                crate::webview_mem::resume(win);
                 let _ = win.emit_to(LABEL, "desknote-hud", &text);
                 let _ = win.show();
             }

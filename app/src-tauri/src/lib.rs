@@ -5,6 +5,7 @@ mod deliver;
 mod hud;
 mod panel;
 mod settings;
+mod webview_mem;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -241,11 +242,32 @@ fn delete_note_and_windows(app: &tauri::AppHandle, path: &str) -> Result<(), Str
     for label in labels {
         if label == "main" {
             // 主窗口不能关，交给前端清空编辑器
+            let hidden = app
+                .get_webview_window("main")
+                .is_some_and(|window| !window.is_visible().unwrap_or(false));
+            if hidden {
+                // 后台挂起时脚本不跑，先唤醒再发事件
+                if let Some(window) = app.get_webview_window("main") {
+                    webview_mem::resume(&window);
+                }
+            }
             let _ = app.emit_to(
                 "main",
                 "desknote-note-deleted",
                 serde_json::json!({ "path": path }),
             );
+            if hidden {
+                let app = app.clone();
+                std::thread::spawn(move || {
+                    // shortcut: 等前端处理完事件再重新挂起，固定延时；事件处理变慢时需要改成前端确认
+                    std::thread::sleep(std::time::Duration::from_millis(500));
+                    if let Some(window) = app.get_webview_window("main") {
+                        if !window.is_visible().unwrap_or(false) {
+                            webview_mem::suspend(&window);
+                        }
+                    }
+                });
+            }
         } else if label.starts_with("note-") {
             if let Some(window) = app.get_webview_window(&label) {
                 let _ = window.destroy();
@@ -652,6 +674,7 @@ fn quit_app(app: tauri::AppHandle) {
 // 先短暂置顶把窗口压到最前，再交回普通层级
 #[tauri::command]
 fn focus_window(window: tauri::WebviewWindow) -> Result<(), String> {
+    webview_mem::resume(&window);
     let _ = window.unminimize();
     let _ = window.show();
     let hwnd = window.hwnd().map_err(|error| error.to_string())?;
@@ -688,6 +711,10 @@ fn quit_next(app: &tauri::AppHandle) {
     let next = QUIT_QUEUE.lock().unwrap().first().cloned();
     match next {
         Some(label) => {
+            // 主窗口可能在后台挂起，先唤醒再通知退出流程
+            if let Some(window) = app.get_webview_window(&label) {
+                webview_mem::resume(&window);
+            }
             if let Err(error) = app.emit_to(label.as_str(), "desknote-quit-window", ()) {
                 log::error!("退出流程通知窗口 {label} 失败: {error}");
                 QUIT_QUEUE.lock().unwrap().remove(0);
@@ -724,6 +751,13 @@ fn quit_window_done(app: tauri::AppHandle, proceed: bool) {
     }
     if !proceed {
         queue.clear();
+        drop(queue);
+        // 取消退出后主窗口仍是后台隐藏状态，恢复挂起
+        if let Some(window) = app.get_webview_window("main") {
+            if !window.is_visible().unwrap_or(false) {
+                webview_mem::suspend(&window);
+            }
+        }
         return;
     }
     queue.remove(0);
@@ -896,6 +930,15 @@ fn take_initial_note(
 fn hide_main(app: tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
         let _ = window.hide();
+        webview_mem::suspend(&window);
+    }
+}
+
+// 前端挂载完成：开机自启的主窗口挂在托盘里没显示，页面就绪后挂起以释放内存
+#[tauri::command]
+fn window_ready(window: tauri::WebviewWindow) {
+    if window.label() == "main" && !window.is_visible().unwrap_or(false) {
+        webview_mem::suspend(&window);
     }
 }
 
@@ -1013,6 +1056,7 @@ fn pick_folder(window: &tauri::WebviewWindow) -> Result<Option<String>, String> 
 
 pub(crate) fn show_main(app: &tauri::AppHandle) {
     if let Some(window) = app.get_webview_window("main") {
+        webview_mem::resume(&window);
         let _ = window.unminimize();
         let _ = window.show();
         let _ = window.set_focus();
@@ -1148,6 +1192,7 @@ pub fn run() {
             quit_window_done,
             focus_window,
             hide_main,
+            window_ready,
             new_window,
             untitled_name,
             app_version,

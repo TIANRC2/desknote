@@ -137,6 +137,7 @@ pub fn show(app: &AppHandle) {
     }
 
     // 不 set_focus：面板浮在其他窗口上，当前应用的输入和选中保持不变
+    crate::webview_mem::resume(&window);
     let _ = window.show();
     SHOWN.store(true, Ordering::Relaxed);
     MOUSE_DOWN.store(false, Ordering::Relaxed);
@@ -147,8 +148,10 @@ pub fn hide(app: &AppHandle) {
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
-    let _ = window.hide();
+    // 隐藏后挂起 WebView2 释放渲染进程内存，下次打开保留页面，省去重建耗时
     SHOWN.store(false, Ordering::Relaxed);
+    let _ = window.hide();
+    crate::webview_mem::suspend(&window);
 }
 
 pub fn is_shown() -> bool {

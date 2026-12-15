@@ -1,4 +1,5 @@
 import { createRoot } from 'react-dom/client'
+import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import './styles.css'
 import { hydrateSettings } from './settings.ts'
@@ -30,6 +31,10 @@ async function bootstrap() {
         <App />
       </UpdaterProvider>,
     )
+    // 等 React 首次渲染完再通知后端，开机自启的隐藏主窗口据此挂起释放内存
+    if (label === 'main') {
+      window.setTimeout(() => void invoke('window_ready').catch(() => {}), 500)
+    }
   }
 }
 
