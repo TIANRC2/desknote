@@ -1,7 +1,7 @@
 use std::collections::HashSet;
 use std::sync::{LazyLock, Mutex};
 
-use tauri::WebviewWindow;
+use tauri::{Manager, WebviewWindow};
 use webview2_com::Microsoft::Web::WebView2::Win32::{
     ICoreWebView2_19, ICoreWebView2_3, COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_LOW,
     COREWEBVIEW2_MEMORY_USAGE_TARGET_LEVEL_NORMAL,
@@ -12,6 +12,42 @@ use windows::core::Interface;
 // 记录当前该挂起的窗口标签：TrySuspend 是异步完成的，挂起过程中窗口又被显示时
 // 靠它把刚挂起的 WebView 重新唤醒，避免窗口显示着却停在挂起状态。
 static SHOULD_SUSPEND: LazyLock<Mutex<HashSet<String>>> = LazyLock::new(Default::default);
+
+// WebView2 的 ICoreWebView2Environment 是敏捷对象（引用计数线程安全），
+// 可以跨线程传递；windows crate 接口类型默认未实现 Send，这里用包装类型标记。
+#[cfg(windows)]
+pub struct SharedEnvironment(pub(crate) webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Environment);
+
+#[cfg(windows)]
+impl Clone for SharedEnvironment {
+    fn clone(&self) -> Self {
+        Self(self.0.clone())
+    }
+}
+
+#[cfg(windows)]
+unsafe impl Send for SharedEnvironment {}
+#[cfg(windows)]
+unsafe impl Sync for SharedEnvironment {}
+
+// 从主窗口取出共享的 WebView2 Environment，后续新建窗口复用它，
+// 省去每个窗口各自创建环境对象的开销，也避免浏览器参数不一致。
+#[cfg(windows)]
+pub fn environment(app: &tauri::AppHandle) -> Option<SharedEnvironment> {
+    static SHARED: LazyLock<Mutex<Option<SharedEnvironment>>> = LazyLock::new(|| Mutex::new(None));
+    if let Some(env) = SHARED.lock().unwrap().clone() {
+        return Some(env);
+    }
+    let main = app.get_webview_window("main")?;
+    let (tx, rx) = std::sync::mpsc::channel();
+    main.with_webview(move |webview| {
+        let _ = tx.send(SharedEnvironment(webview.environment()));
+    })
+    .ok()?;
+    let env = rx.recv_timeout(std::time::Duration::from_secs(2)).ok()?;
+    *SHARED.lock().unwrap() = Some(env.clone());
+    Some(env)
+}
 
 // 隐藏窗口时挂起 WebView2 并切到低内存档位，释放渲染进程占用的内存
 pub fn suspend(window: &WebviewWindow) {

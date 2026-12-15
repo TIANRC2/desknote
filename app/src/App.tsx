@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useRef, useState } from 'react'
 import { Button, ContextMenu, Glass, Menu, Modal, SearchField, Toolbar, ToolbarTitle } from 'glisse'
 import { invoke } from '@tauri-apps/api/core'
 import { listen } from '@tauri-apps/api/event'
@@ -18,8 +18,6 @@ import { clearSearch, findMatches, scrollToMatch, setSearch } from './search'
 import type { SearchMatch } from './search'
 import { deleteNoteFile, DEFAULT_NAME, openNoteFile, saveNoteFile } from './file'
 import type { NoteFile } from './file'
-import { SettingsSheet } from './SettingsSheet'
-import { UpdateDock } from './UpdateDock'
 import { applyHotkeys } from './hotkeys'
 import { applyAutoAdd, loadCacheDir, loadCloseBehavior, loadSaveDir } from './settings'
 import {
@@ -29,6 +27,14 @@ import {
   hasPending,
   waitForPending,
 } from './pending'
+
+// 设置面板首次打开时才加载，平时不用把它和专属逻辑带进每个便笺窗口
+const SettingsSheet = lazy(() =>
+  import('./SettingsSheet').then(module => ({ default: module.SettingsSheet })),
+)
+const UpdateDock = lazy(() =>
+  import('./UpdateDock').then(module => ({ default: module.UpdateDock })),
+)
 
 type FileRef = { path: string; name: string }
 type AutoAdd = { id: number; kind: 'image' | 'text' | 'file'; value: string }
@@ -127,6 +133,7 @@ function Notepad() {
   const [findList, setFindList] = useState<SearchMatch[]>([])
   const [findIndex, setFindIndex] = useState(0)
   const [settingsOpen, setSettingsOpen] = useState(false)
+  const [settingsLoaded, setSettingsLoaded] = useState(false)
   const [closePrompt, setClosePrompt] = useState(false)
   const [deletePrompt, setDeletePrompt] = useState(false)
   const [pendingInstall, setPendingInstall] = useState<(() => Promise<void>) | null>(null)
@@ -504,14 +511,16 @@ function Notepad() {
       .catch(error => console.error('untitled name failed', error))
   }, [file])
 
+  // 热键和自动添加是进程级配置，只有主窗口启动时注册一次；设置里改了会再调用
   useEffect(() => {
+    if (!isTauri() || getCurrentWebviewWindow().label !== 'main') return
     void applyHotkeys()
     applyAutoAdd()
   }, [])
 
   // 缓存位置存在 localStorage，启动时交给 Rust；设置里改了会再调用一次
   useEffect(() => {
-    if (!isTauri()) return
+    if (!isTauri() || getCurrentWebviewWindow().label !== 'main') return
     void invoke('set_cache_dir', { dir: loadCacheDir() || null }).catch(error => {
       console.error('set cache dir failed', error)
     })
@@ -1149,7 +1158,10 @@ function Notepad() {
             {
               label: '设置',
               icon: <GearIcon />,
-              onSelect: () => setSettingsOpen(true),
+              onSelect: () => {
+                setSettingsLoaded(true)
+                setSettingsOpen(true)
+              },
             },
           ]}
         />
@@ -1218,14 +1230,20 @@ function Notepad() {
         </Glass>
       )}
 
-      <SettingsSheet
-        open={settingsOpen}
-        onOpenChange={setSettingsOpen}
-        liveRefs={() => (editorRef.current ? attachmentRefs(editorRef.current) : [])}
-        onInstall={requestInstall}
-      />
+      {settingsLoaded && (
+        <Suspense fallback={null}>
+          <SettingsSheet
+            open={settingsOpen}
+            onOpenChange={setSettingsOpen}
+            liveRefs={() => (editorRef.current ? attachmentRefs(editorRef.current) : [])}
+            onInstall={requestInstall}
+          />
+        </Suspense>
+      )}
 
-      <UpdateDock onInstall={requestInstall} />
+      <Suspense fallback={null}>
+        <UpdateDock onInstall={requestInstall} />
+      </Suspense>
 
       <Modal
         open={closePrompt}

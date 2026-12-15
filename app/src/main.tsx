@@ -7,15 +7,12 @@ import { hydrateSettings } from './settings.ts'
 const label =
   '__TAURI_INTERNALS__' in window ? getCurrentWebviewWindow().label : ''
 
-// 每个窗口只加载自己需要的代码，HUD、剪贴板这些轻量窗口不拉编辑器和总览
+// 每个窗口只加载自己需要的代码，剪贴板这类轻量窗口不拉编辑器和总览
 async function bootstrap() {
   // 先把磁盘上的设置读回 localStorage，组件里才能同步取用
   await hydrateSettings()
   const root = createRoot(document.getElementById('root')!)
-  if (label === 'hud') {
-    const { Hud } = await import('./Hud.tsx')
-    root.render(<Hud />)
-  } else if (label === 'clipboard') {
+  if (label === 'clipboard') {
     const { ClipboardWindow } = await import('./ClipboardWindow.tsx')
     root.render(<ClipboardWindow />)
   } else if (label === 'overview') {

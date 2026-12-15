@@ -811,7 +811,14 @@ fn create_note_window(
         state.initial.lock().unwrap().insert(label.clone(), path);
     }
     let created = match tauri::WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|builder| builder.build())
+        .and_then(|builder| {
+            #[cfg(windows)]
+            let builder = match webview_mem::environment(app) {
+                Some(env) => builder.with_environment(env.0),
+                None => builder,
+            };
+            builder.build()
+        })
     {
         Ok(created) => created,
         Err(error) => {
@@ -963,7 +970,14 @@ fn show_overview(app: &tauri::AppHandle) -> Result<(), String> {
     config.center = true;
     config.visible = false;
     let created = tauri::WebviewWindowBuilder::from_config(app, &config)
-        .and_then(|builder| builder.build())
+        .and_then(|builder| {
+            #[cfg(windows)]
+            let builder = match webview_mem::environment(app) {
+                Some(env) => builder.with_environment(env.0),
+                None => builder,
+            };
+            builder.build()
+        })
         .map_err(|error| error.to_string())?;
     if let Err(error) = created.show() {
         log::error!("全部便笺窗口显示失败: {error}");

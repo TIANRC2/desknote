@@ -1,33 +1,44 @@
-use std::sync::{OnceLock, mpsc};
+use std::sync::{LazyLock, Mutex, OnceLock, mpsc};
 use std::time::Duration;
 
-use tauri::{
-    AppHandle, Emitter, Listener, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
-};
+use tauri::{AppHandle, PhysicalPosition, WebviewWindow, Window, WindowBuilder};
+use windows::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, SIZE, WPARAM};
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
     DWMWA_WINDOW_CORNER_PREFERENCE, DWMWCP_ROUND, DwmSetWindowAttribute,
 };
-use windows::Win32::UI::WindowsAndMessaging::{
-    GWL_EXSTYLE, GetWindowLongPtrW, SetWindowLongPtrW, WS_EX_APPWINDOW, WS_EX_NOACTIVATE,
-    WS_EX_TOOLWINDOW,
+use windows::Win32::Graphics::Gdi::{
+    BeginPaint, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, CreateFontW, CreateSolidBrush,
+    DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
+    DeleteObject, DrawTextW, Ellipse, EndPaint, FF_DONTCARE, FW_NORMAL, FillRect, GetDeviceCaps,
+    GetStockObject, GetTextExtentPoint32W, InvalidateRect, LOGPIXELSY, NULL_PEN, OUT_DEFAULT_PRECIS,
+    PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
 };
+use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
+use windows::Win32::UI::WindowsAndMessaging::{
+    GWL_EXSTYLE, GetClientRect, GetWindowLongPtrW, SetWindowLongPtrW, WM_ERASEBKGND, WM_NCDESTROY,
+    WM_PAINT, WS_EX_APPWINDOW, WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW,
+};
+use windows::core::w;
 
 const LABEL: &str = "hud";
 const VISIBLE_MS: u64 = 2400;
 
 enum Message {
     Status(String),
-    Ready,
 }
 
 static SENDER: OnceLock<mpsc::Sender<Message>> = OnceLock::new();
+static TEXT: LazyLock<Mutex<String>> = LazyLock::new(|| Mutex::new(String::new()));
 
-// 桌面右下角一个深色圆角小条，平时隐藏，只在粘贴时冒出来
-fn create(app: &AppHandle) -> Option<WebviewWindow> {
-    let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
-        // 与 tauri.conf.json 保持一致；同一 profile 下参数不同的窗口 WebView2 会拒绝创建
-        .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update")
+const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
+    COLORREF(r as u32 | (g as u32) << 8 | (b as u32) << 16)
+}
+
+// 桌面右下角一个深色圆角小条，平时隐藏，只在粘贴时冒出来。
+// 直接用一个原生窗口绘制，不创建 WebView2 进程。
+fn create(app: &AppHandle) -> Option<Window> {
+    let result = WindowBuilder::new(app, LABEL)
         .title("")
         .inner_size(280.0, 40.0)
         .decorations(false)
@@ -43,8 +54,13 @@ fn create(app: &AppHandle) -> Option<WebviewWindow> {
     match result {
         Ok(window) => {
             let _ = window.set_ignore_cursor_events(true);
-            hide_from_switcher(&window);
-            round_corners(&window);
+            if let Ok(hwnd) = window.hwnd() {
+                hide_from_switcher(hwnd);
+                round_corners_hwnd(hwnd);
+                unsafe {
+                    let _ = SetWindowSubclass(hwnd, Some(hud_proc), 1, 0);
+                }
+            }
             place(&window);
             Some(window)
         }
@@ -59,10 +75,6 @@ pub fn status(app: &AppHandle, text: &str) {
     let sender = SENDER.get_or_init(|| {
         let (tx, rx) = mpsc::channel();
         let app = app.clone();
-        let ready = tx.clone();
-        app.listen("desknote-hud-ready", move |_| {
-            let _ = ready.send(Message::Ready);
-        });
         std::thread::spawn(move || run(app, rx));
         tx
     });
@@ -71,14 +83,13 @@ pub fn status(app: &AppHandle, text: &str) {
 
 // 单个后台线程串行管理创建、提示和超时，连续粘贴不会为每一步创建计时线程。
 fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
-    let mut window: Option<WebviewWindow> = None;
-    let mut ready = false;
+    let mut window: Option<Window> = None;
     let mut text = String::new();
     loop {
         let message = if window.is_none() {
             rx.recv().ok()
         } else {
-            let visible = ready && !text.is_empty();
+            let visible = !text.is_empty();
             let timeout = if visible {
                 Duration::from_millis(VISIBLE_MS)
             } else {
@@ -92,11 +103,9 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
                         text.clear();
                         if let Some(win) = &window {
                             let _ = win.hide();
-                            crate::webview_mem::suspend(win);
                         }
                     } else if let Some(win) = window.take() {
                         let _ = win.destroy();
-                        ready = false;
                         text.clear();
                     }
                     continue;
@@ -105,7 +114,6 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
         };
         match message {
             None => break,
-            Some(Message::Ready) => ready = window.is_some(),
             Some(Message::Status(value)) => {
                 text = value;
                 if window.is_none() && !text.is_empty() {
@@ -113,24 +121,123 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
                 }
             }
         }
-        // 首次加载等前端订阅完成，只显示加载期间最新的进度。
         if let Some(win) = &window {
             if text.is_empty() {
                 let _ = win.hide();
-            } else if ready {
-                crate::webview_mem::resume(win);
-                let _ = win.emit_to(LABEL, "desknote-hud", &text);
+            } else {
+                *TEXT.lock().unwrap() = text.clone();
+                if let Ok(hwnd) = win.hwnd() {
+                    unsafe {
+                        let _ = InvalidateRect(Some(hwnd), None, false);
+                    }
+                }
                 let _ = win.show();
             }
         }
     }
 }
 
+unsafe extern "system" fn hud_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+    _id: usize,
+    _data: usize,
+) -> LRESULT {
+    match msg {
+        WM_ERASEBKGND => LRESULT(1),
+        WM_PAINT => {
+            unsafe { paint(hwnd) };
+            LRESULT(0)
+        }
+        WM_NCDESTROY => {
+            unsafe {
+                let _ = RemoveWindowSubclass(hwnd, Some(hud_proc), 1);
+                DefSubclassProc(hwnd, msg, wparam, lparam)
+            }
+        }
+        _ => unsafe { DefSubclassProc(hwnd, msg, wparam, lparam) },
+    }
+}
+
+unsafe fn paint(hwnd: HWND) {
+    unsafe {
+        let mut ps = PAINTSTRUCT::default();
+        let hdc = BeginPaint(hwnd, &mut ps);
+        let mut rect = RECT::default();
+        let _ = GetClientRect(hwnd, &mut rect);
+
+        let background = CreateSolidBrush(rgb(24, 24, 27));
+        FillRect(hdc, &rect, background);
+        let _ = DeleteObject(background.into());
+
+        let scale = GetDeviceCaps(Some(hdc), LOGPIXELSY) as f32 / 96.0;
+        let font_height = -((12.0 * scale).round() as i32);
+        let font = CreateFontW(
+            font_height,
+            0,
+            0,
+            0,
+            FW_NORMAL.0 as i32,
+            0,
+            0,
+            0,
+            DEFAULT_CHARSET,
+            OUT_DEFAULT_PRECIS,
+            CLIP_DEFAULT_PRECIS,
+            CLEARTYPE_QUALITY,
+            FF_DONTCARE.0 as u32,
+            w!("Microsoft YaHei UI"),
+        );
+        let old_font = SelectObject(hdc, font.into());
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, rgb(255, 255, 255));
+
+        let text = TEXT.lock().unwrap().clone();
+        let mut wide: Vec<u16> = text.encode_utf16().collect();
+        let dot = ((6.0 * scale).round() as i32).max(1);
+        let gap = (8.0 * scale).round() as i32;
+        let pad = (12.0 * scale).round() as i32;
+        let mut text_size = SIZE::default();
+        if !wide.is_empty() {
+            let _ = GetTextExtentPoint32W(hdc, &wide, &mut text_size);
+        }
+        let width = rect.right - rect.left;
+        let available = (width - pad * 2).max(0);
+        let total = (dot + gap + text_size.cx).min(available);
+        let start = rect.left + ((width - total) / 2).max(pad);
+        let dot_y = rect.top + (rect.bottom - rect.top - dot) / 2;
+
+        let dot_brush = CreateSolidBrush(rgb(52, 211, 153));
+        let old_pen = SelectObject(hdc, GetStockObject(NULL_PEN));
+        let old_brush = SelectObject(hdc, dot_brush.into());
+        let _ = Ellipse(hdc, start, dot_y, start + dot, dot_y + dot);
+        SelectObject(hdc, old_brush);
+        SelectObject(hdc, old_pen);
+        let _ = DeleteObject(dot_brush.into());
+
+        let mut text_rect = RECT {
+            left: start + dot + gap,
+            top: rect.top,
+            right: rect.right - pad,
+            bottom: rect.bottom,
+        };
+        if !wide.is_empty() && text_rect.right > text_rect.left {
+            let flags = DRAW_TEXT_FORMAT(
+                DT_SINGLELINE.0 | DT_VCENTER.0 | DT_END_ELLIPSIS.0 | DT_NOPREFIX.0,
+            );
+            DrawTextW(hdc, &mut wide, &mut text_rect, flags);
+        }
+
+        SelectObject(hdc, old_font);
+        let _ = DeleteObject(font.into());
+        let _ = EndPaint(hwnd, &ps);
+    }
+}
+
 // 不进 Alt+Tab，也不主动抢焦点
-fn hide_from_switcher(window: &WebviewWindow) {
-    let Ok(hwnd) = window.hwnd() else {
-        return;
-    };
+fn hide_from_switcher(hwnd: HWND) {
     unsafe {
         let style = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
         let next = (style & !(WS_EX_APPWINDOW.0 as isize))
@@ -141,9 +248,12 @@ fn hide_from_switcher(window: &WebviewWindow) {
 
 // 无边框窗口自己不会圆角，借 Win11 的 DWM 圆角
 pub(crate) fn round_corners(window: &WebviewWindow) {
-    let Ok(hwnd) = window.hwnd() else {
-        return;
-    };
+    if let Ok(hwnd) = window.hwnd() {
+        round_corners_hwnd(hwnd);
+    }
+}
+
+fn round_corners_hwnd(hwnd: HWND) {
     let preference = DWMWCP_ROUND;
     let no_border = DWMWA_COLOR_NONE;
     unsafe {
@@ -163,7 +273,7 @@ pub(crate) fn round_corners(window: &WebviewWindow) {
     }
 }
 
-fn place(window: &WebviewWindow) {
+fn place(window: &Window) {
     let Ok(Some(monitor)) = window.primary_monitor() else {
         return;
     };

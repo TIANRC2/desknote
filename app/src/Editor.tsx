@@ -4,8 +4,13 @@ import type { Editor as TiptapEditor } from '@tiptap/core'
 import { EditorContent, useEditor } from '@tiptap/react'
 import { TextSelection } from '@tiptap/pm/state'
 import { invoke } from '@tauri-apps/api/core'
-import StarterKit from '@tiptap/starter-kit'
+import { Bold } from '@tiptap/extension-bold'
+import { Document } from '@tiptap/extension-document'
+import { Italic } from '@tiptap/extension-italic'
+import { Paragraph } from '@tiptap/extension-paragraph'
+import { Text } from '@tiptap/extension-text'
 import HardBreak from '@tiptap/extension-hard-break'
+import { Dropcursor, Gapcursor, TrailingNode, UndoRedo } from '@tiptap/extensions'
 import {
   AutoAdded,
   FileAttachment,
@@ -81,21 +86,15 @@ async function uploadFile(
 }
 
 const extensions = [
-  StarterKit.configure({
-    blockquote: false,
-    bulletList: false,
-    code: false,
-    codeBlock: false,
-    heading: false,
-    hardBreak: false,
-    horizontalRule: false,
-    link: false,
-    listItem: false,
-    listKeymap: false,
-    orderedList: false,
-    strike: false,
-    underline: false,
-  }),
+  Bold,
+  Document,
+  Dropcursor,
+  Gapcursor,
+  UndoRedo,
+  Italic,
+  Paragraph,
+  Text,
+  TrailingNode,
   HardBreak.extend({
     renderHTML({ HTMLAttributes }) {
       return ['span', { class: 'hard-break' }, ['br', HTMLAttributes]]
