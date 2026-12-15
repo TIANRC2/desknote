@@ -1446,9 +1446,14 @@ input {
 }
 
 .overview-count {
+  position: fixed;
+  right: 20px;
+  bottom: 12px;
+  z-index: 1;
   font-size: 12px;
   color: var(--ink-2);
   white-space: nowrap;
+  pointer-events: none;
 }
 
 .overview-grid {
@@ -1818,12 +1823,6 @@ input {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-
-@media (max-width: 760px) {
-  .overview-count {
-    display: none;
-  }
 }
 
 @media (prefers-reduced-motion: reduce) {

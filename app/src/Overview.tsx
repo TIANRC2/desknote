@@ -532,9 +532,6 @@ export function Overview() {
               aria-label="搜索便笺"
               icon={<MagnifierIcon />}
             />
-            <span className="overview-count">
-              {searching ? `${shown.length} / ${notes.length} 篇` : `${notes.length} 篇便笺`}
-            </span>
           </div>
         ) : (
           <div />
@@ -578,10 +575,6 @@ export function Overview() {
             aria-label="更多"
             align="end"
             items={[
-              {
-                label: '选择保存文件夹…',
-                onSelect: () => void chooseDir(),
-              },
               {
                 label: '在资源管理器中打开',
                 disabled: !dir,
@@ -654,11 +647,6 @@ export function Overview() {
               <div className="overview-path">
                 <FolderIcon size={13} />
                 <span>{dir}</span>
-              </div>
-              <div className="overview-empty-actions">
-                <Button variant="glass" onClick={() => void chooseDir()}>
-                  选择其他文件夹
-                </Button>
               </div>
             </div>
           ) : state === 'error' ? (
@@ -780,6 +768,12 @@ export function Overview() {
             height: marquee.height,
           }}
         />
+      ) : null}
+
+      {dir ? (
+        <span className="overview-count">
+          {searching ? `${shown.length} / ${notes.length} 篇` : `${notes.length} 篇便笺`}
+        </span>
       ) : null}
 
       <Modal

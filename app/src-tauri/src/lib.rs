@@ -943,6 +943,9 @@ fn window_ready(window: tauri::WebviewWindow) {
 }
 
 fn show_overview(app: &tauri::AppHandle) -> Result<(), String> {
+    // 连续触发时只建一个窗口：检查与创建放进同一把锁
+    static LOCK: Mutex<()> = Mutex::new(());
+    let _guard = LOCK.lock().unwrap();
     if let Some(window) = app.get_webview_window("overview") {
         let _ = window.unminimize();
         let _ = window.show();

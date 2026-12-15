@@ -1147,11 +1147,6 @@ function Notepad() {
           align="end"
           items={[
             {
-              label: '全部便笺',
-              icon: <GridIcon />,
-              onSelect: openOverview,
-            },
-            {
               label: '设置',
               icon: <GearIcon />,
               onSelect: () => setSettingsOpen(true),
