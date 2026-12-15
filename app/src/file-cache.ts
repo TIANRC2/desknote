@@ -20,7 +20,9 @@ export function rememberFile(
   modified: number,
   stored: StoredFileRef,
 ) {
-  if (stored.type === 'file' && stored.file.startsWith('link-')) return
+  // 引用原文件的条目随原文件变化，不放进缓存；切回单独保存后也不会复用旧引用
+  const linkKey = stored.type === 'file' ? stored.file : stored.src
+  if (linkKey.startsWith('link-') || linkKey.startsWith('attachment://link-')) return
   const key = keyOf(name, size, modified)
   cache.delete(key)
   cache.set(key, stored)
