@@ -216,9 +216,10 @@ fn send_progress(app: &AppHandle, sink: &ProgressSink, done: u64, total: u64) {
     );
 }
 
+// 便笺里的附件引用：内容键或 link- 原文件键；两种模式存下的文件都要能继续使用
 pub fn key_from_reference(src: &str) -> Option<&str> {
     let key = src.strip_prefix(REF_PREFIX)?;
-    valid_key(key).then_some(key)
+    (valid_key(key) || is_link(key)).then_some(key)
 }
 
 // 自定义协议：读取缓存里的附件；只按内容键取，不能越出缓存目录
@@ -622,7 +623,7 @@ pub fn link_file(app: &AppHandle, path: &Path) -> Result<StoredFile, String> {
     let key = register_link(&mut index, &index_path(app)?, path)?;
     Ok(StoredFile {
         key,
-        mime: "application/octet-stream",
+        mime: file_mime(path),
     })
 }
 
@@ -653,7 +654,11 @@ fn register_link(index: &mut Index, index_path: &Path, path: &Path) -> Result<St
     Ok(key)
 }
 
+// 按存储时的键取值，不受当前保存方式设置影响：缓存键查缓存目录，link- 键查原路径
 pub fn resolve(app: &AppHandle, file: &str) -> Option<PathBuf> {
+    if is_link(file) {
+        return resolve_link(app, file);
+    }
     resolve_in(&files_dir(app).ok()?, file)
 }
 
@@ -964,7 +969,7 @@ fn count_mark(html: &str, mark: &str, refs: &mut BTreeMap<String, u32>) {
             .find(|c: char| c == '"' || c == '?' || c == ' ')
             .unwrap_or(rest.len());
         let key = &rest[..end];
-        if valid_key(key) {
+        if valid_key(key) || is_link(key) {
             *refs.entry(key.to_string()).or_insert(0) += 1;
         }
         rest = &rest[end..];
@@ -1044,17 +1049,24 @@ mod tests {
     #[test]
     fn refs_count_attachment_images() {
         let key = "0123456789abcdef";
+        let link = "link-0123456789abcdef";
         let html = format!(
-            r#"<img src="attachment://{key}"><img src="attachment://{key}"><span data-file="{key}">a</span>"#
+            r#"<img src="attachment://{key}"><img src="attachment://{key}"><span data-file="{key}">a</span><img src="attachment://{link}"><span data-file="{link}">b</span>"#
         );
         assert_eq!(count_refs(&html).get(key), Some(&3));
+        assert_eq!(count_refs(&html).get(link), Some(&2));
     }
 
     #[test]
     fn attachment_reference_round_trips() {
         let key = "0123456789abcdef";
         assert_eq!(key_from_reference(&reference(key)), Some(key));
+        assert_eq!(
+            key_from_reference(&reference("link-0123456789abcdef-2")),
+            Some("link-0123456789abcdef-2")
+        );
         assert_eq!(key_from_reference("attachment://../x"), None);
+        assert_eq!(key_from_reference("attachment://link-x"), None);
         assert_eq!(key_from_reference("data:image/png;base64,AA"), None);
     }
 
