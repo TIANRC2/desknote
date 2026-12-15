@@ -2,7 +2,8 @@ import { createRoot } from 'react-dom/client'
 import { invoke } from '@tauri-apps/api/core'
 import { getCurrentWebviewWindow } from '@tauri-apps/api/webviewWindow'
 import './styles.css'
-import { hydrateSettings } from './settings.ts'
+import './matte.css'
+import { applyUiStyle, hydrateSettings } from './settings.ts'
 
 const label =
   '__TAURI_INTERNALS__' in window ? getCurrentWebviewWindow().label : ''
@@ -11,6 +12,7 @@ const label =
 async function bootstrap() {
   // 先把磁盘上的设置读回 localStorage，组件里才能同步取用
   await hydrateSettings()
+  applyUiStyle()
   const root = createRoot(document.getElementById('root')!)
   if (label === 'hud') {
     const { Hud } = await import('./Hud.tsx')
