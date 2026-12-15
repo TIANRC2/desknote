@@ -1,9 +1,8 @@
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::thread::sleep;
+use std::sync::{OnceLock, mpsc};
 use std::time::Duration;
 
 use tauri::{
-    AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
+    AppHandle, Emitter, Listener, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
 };
 use windows::Win32::Graphics::Dwm::{
     DWM_WINDOW_CORNER_PREFERENCE, DWMWA_BORDER_COLOR, DWMWA_COLOR_NONE,
@@ -17,10 +16,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 const LABEL: &str = "hud";
 const VISIBLE_MS: u64 = 2400;
 
-static STATUS_SEQ: AtomicU64 = AtomicU64::new(0);
+enum Message {
+    Status(String),
+    Ready,
+}
+
+static SENDER: OnceLock<mpsc::Sender<Message>> = OnceLock::new();
 
 // 桌面右下角一个深色圆角小条，平时隐藏，只在粘贴时冒出来
-pub fn create(app: &AppHandle) {
+fn create(app: &AppHandle) -> Option<WebviewWindow> {
     let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         // 与 tauri.conf.json 保持一致；同一 profile 下参数不同的窗口 WebView2 会拒绝创建
         .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update")
@@ -42,33 +46,82 @@ pub fn create(app: &AppHandle) {
             hide_from_switcher(&window);
             round_corners(&window);
             place(&window);
+            Some(window)
         }
-        Err(error) => log::error!("提示窗口创建失败: {error}"),
+        Err(error) => {
+            log::error!("提示窗口创建失败: {error}");
+            None
+        }
     }
 }
 
 pub fn status(app: &AppHandle, text: &str) {
-    let Some(window) = app.get_webview_window(LABEL) else {
-        return;
-    };
-
-    if text.is_empty() {
-        let _ = app.emit("desknote-hud", "");
-        let _ = window.hide();
-        return;
-    }
-
-    let _ = window.show();
-    let _ = app.emit("desknote-hud", text);
-
-    let seq = STATUS_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
-    std::thread::spawn(move || {
-        sleep(Duration::from_millis(VISIBLE_MS));
-        // 期间又发了新提示就别收
-        if STATUS_SEQ.load(Ordering::SeqCst) == seq {
-            let _ = window.hide();
-        }
+    let sender = SENDER.get_or_init(|| {
+        let (tx, rx) = mpsc::channel();
+        let app = app.clone();
+        let ready = tx.clone();
+        app.listen("desknote-hud-ready", move |_| {
+            let _ = ready.send(Message::Ready);
+        });
+        std::thread::spawn(move || run(app, rx));
+        tx
     });
+    let _ = sender.send(Message::Status(text.to_owned()));
+}
+
+// 单个后台线程串行管理创建、提示和超时，连续粘贴不会为每一步创建计时线程。
+fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
+    let mut window: Option<WebviewWindow> = None;
+    let mut ready = false;
+    let mut text = String::new();
+    loop {
+        let message = if window.is_none() {
+            rx.recv().ok()
+        } else {
+            let visible = ready && !text.is_empty();
+            let timeout = if visible {
+                Duration::from_millis(VISIBLE_MS)
+            } else {
+                Duration::from_secs(60)
+            };
+            match rx.recv_timeout(timeout) {
+                Ok(message) => Some(message),
+                Err(mpsc::RecvTimeoutError::Disconnected) => None,
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    if visible {
+                        text.clear();
+                        if let Some(win) = &window {
+                            let _ = win.hide();
+                        }
+                    } else if let Some(win) = window.take() {
+                        let _ = win.destroy();
+                        ready = false;
+                        text.clear();
+                    }
+                    continue;
+                }
+            }
+        };
+        match message {
+            None => break,
+            Some(Message::Ready) => ready = window.is_some(),
+            Some(Message::Status(value)) => {
+                text = value;
+                if window.is_none() && !text.is_empty() {
+                    window = create(&app);
+                }
+            }
+        }
+        // 首次加载等前端订阅完成，只显示加载期间最新的进度。
+        if let Some(win) = &window {
+            if text.is_empty() {
+                let _ = win.hide();
+            } else if ready {
+                let _ = win.emit_to(LABEL, "desknote-hud", &text);
+                let _ = win.show();
+            }
+        }
+    }
 }
 
 // 不进 Alt+Tab，也不主动抢焦点

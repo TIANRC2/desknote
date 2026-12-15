@@ -30,7 +30,7 @@ static MOUSE_DOWN: AtomicBool = AtomicBool::new(false);
 // 呼出时前台窗口的进程；它变了就说明用户去了别处
 static ANCHOR_PID: AtomicU32 = AtomicU32::new(0);
 
-pub fn create(app: &AppHandle) {
+fn create(app: &AppHandle) -> Option<WebviewWindow> {
     let result = WebviewWindowBuilder::new(app, LABEL, WebviewUrl::App("index.html".into()))
         // 与 tauri.conf.json 保持一致；同一 profile 下参数不同的窗口 WebView2 会拒绝创建
         .additional_browser_args("--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection --disable-component-update")
@@ -65,8 +65,12 @@ pub fn create(app: &AppHandle) {
                 }
             }
             place(&window);
+            Some(window)
         }
-        Err(error) => log::error!("剪贴板窗口创建失败: {error}"),
+        Err(error) => {
+            log::error!("剪贴板窗口创建失败: {error}");
+            None
+        }
     }
 }
 
@@ -106,10 +110,6 @@ pub fn observe_foreground() {
 }
 
 pub fn show(app: &AppHandle) {
-    let Some(window) = app.get_webview_window(LABEL) else {
-        return;
-    };
-
     let foreground = unsafe { GetForegroundWindow() };
     let mut pid = 0u32;
     let mut thread = 0u32;
@@ -127,7 +127,12 @@ pub fn show(app: &AppHandle) {
     ANCHOR_PID.store(pid, Ordering::Relaxed);
 
     // 贴着输入光标弹出；拿不到光标（浏览器/UWP 自绘光标）就退到鼠标位置
-    if let Some(anchor) = caret_point(thread).or_else(cursor_point) {
+    let anchor = caret_point(thread).or_else(cursor_point);
+    // 仅由快捷键后台线程调用，首次呼出时才创建 WebView。
+    let Some(window) = app.get_webview_window(LABEL).or_else(|| create(app)) else {
+        return;
+    };
+    if let Some(anchor) = anchor {
         place_at(&window, anchor);
     }
 

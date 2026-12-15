@@ -168,7 +168,7 @@ pub fn list(app: &AppHandle) -> Vec<StashItem> {
         .iter()
         .map(|payload| StashItem {
             id: payload.id,
-            text: preview(&payload.preview, 160),
+            text: payload.preview.clone(),
             images: payload.images.len(),
             files: payload.files.len(),
             thumb: payload.images.first().cloned(),
@@ -857,13 +857,19 @@ fn key_code(name: &str) -> Option<u32> {
     })
 }
 
+pub fn stash_preview(text: &str) -> String {
+    preview(text, 160)
+}
+
 fn preview(text: &str, max: usize) -> String {
-    let flat = text.split_whitespace().collect::<Vec<_>>().join(" ");
-    if flat.chars().count() <= max {
-        flat
-    } else {
-        flat.chars().take(max).collect::<String>() + "…"
+    let mut chars = text.split_whitespace().enumerate().flat_map(|(i, word)| {
+        (i > 0).then_some(' ').into_iter().chain(word.chars())
+    });
+    let mut result: String = chars.by_ref().take(max).collect();
+    if chars.next().is_some() {
+        result.push('…');
     }
+    result
 }
 
 fn now_ms() -> u64 {

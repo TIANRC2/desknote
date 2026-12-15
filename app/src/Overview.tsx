@@ -11,7 +11,7 @@ import { imageSrc, normalizeAttachmentSrc } from './image'
 import { loadSaveDir, saveSaveDir } from './settings'
 
 type NoteEntry = { path: string; name: string; modified: number; content: string }
-type CardNote = NoteEntry & { html: string; text: string }
+type CardNote = Omit<NoteEntry, 'content'> & { html: string; text: string }
 type Marquee = { left: number; top: number; width: number; height: number }
 type MarqueeDrag = {
   startX: number
@@ -129,9 +129,12 @@ function sanitizeInto(parent: Element) {
   }
 }
 
-function prepare(note: NoteEntry): CardNote {
-  const doc = new DOMParser().parseFromString(note.content, 'text/html')
+function prepare({ content, ...note }: NoteEntry): CardNote {
+  const doc = new DOMParser().parseFromString(content, 'text/html')
   sanitizeInto(doc.body)
+  // 预览高 150px，每张图独占一行高 72px，第三张起已在裁切区外。
+  const images = doc.body.querySelectorAll('img')
+  for (let i = 2; i < images.length; i++) images[i].remove()
   return { ...note, html: doc.body.innerHTML, text: doc.body.textContent ?? '' }
 }
 

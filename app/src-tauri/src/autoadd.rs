@@ -6,7 +6,6 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use base64::Engine;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, Manager};
 use windows::Win32::Foundation::HGLOBAL;
@@ -96,14 +95,14 @@ pub fn poll(app: &AppHandle) {
     let mut file_names: Vec<String> = Vec::new();
 
     let (kind, value, hash) = match content {
-        Content::Image(dib) => {
+        Content::Image(mut dib) => {
             if !ENABLED_IMAGE.load(Ordering::Relaxed) {
                 return;
             }
-            let Some((width, height, rgb)) = decode_dib(&dib) else {
+            let Some((width, height, rgb)) = decode_dib(&mut dib) else {
                 return;
             };
-            let hash = image_fingerprint(width, height, &rgb);
+            let hash = image_fingerprint(width, height, rgb);
             if just_consumed(hash) {
                 return;
             }
@@ -124,15 +123,11 @@ pub fn poll(app: &AppHandle) {
             if duplicate(&label, hash) {
                 return;
             }
-            let Some(png) = encode_png(width, height, &rgb) else {
+            let Some(png) = encode_png(width, height, rgb) else {
                 return;
             };
-            let data = format!(
-                "data:image/png;base64,{}",
-                base64::engine::general_purpose::STANDARD.encode(png)
-            );
-            // 截图同样进附件缓存，便笺里只留内容键
-            let stored = match attachments::import(app, &data) {
+            drop(dib);
+            let stored = match attachments::import_bytes(app, &png) {
                 Ok(key) => attachments::reference(&key),
                 Err(error) => {
                     log::error!("自动添加图片保存失败: {error}");
@@ -254,12 +249,12 @@ pub fn consume_on_paste(app: &AppHandle) {
     let index = match quick {
         Some(index) => Some(index),
         None => {
-            let Some(content) = clipboard_content() else {
+            let Some(mut content) = clipboard_content() else {
                 return;
             };
-            let hash = match &content {
+            let hash = match &mut content {
                 Content::Image(dib) => decode_dib(dib)
-                    .map(|(width, height, rgb)| image_fingerprint(width, height, &rgb))
+                    .map(|(width, height, rgb)| image_fingerprint(width, height, rgb))
                     .unwrap_or_else(|| fingerprint(dib)),
                 Content::Text(text) => text_fingerprint(text),
                 Content::Files(paths) => files_fingerprint(paths),
@@ -328,11 +323,11 @@ pub fn consume_on_note_paste_image(app: &AppHandle, data: &str) {
         }
     }
     // 重编码后的像素对不上时，退回按当前剪贴板里的图片匹配
-    let Some(Content::Image(dib)) = clipboard_content() else {
+    let Some(Content::Image(mut dib)) = clipboard_content() else {
         return;
     };
-    let hash = decode_dib(&dib)
-        .map(|(width, height, rgb)| image_fingerprint(width, height, &rgb))
+    let hash = decode_dib(&mut dib)
+        .map(|(width, height, rgb)| image_fingerprint(width, height, rgb))
         .unwrap_or_else(|| fingerprint(&dib));
     if let Some(record) = take_by_hash(hash) {
         consume_record(app, record, 0);
@@ -676,7 +671,7 @@ fn target(app: &AppHandle) -> Option<String> {
 }
 
 // 把 CF_DIB 转成 RGB；只支持截图常见的 24/32 位
-fn decode_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
+fn decode_dib(dib: &mut [u8]) -> Option<(u32, u32, &[u8])> {
     if dib.len() < 40 {
         return None;
     }
@@ -728,16 +723,25 @@ fn decode_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
         _ => return None,
     };
 
+    if masks.is_some() && bits != 32 {
+        return None;
+    }
     let stride = ((width as usize * bits as usize + 31) / 32) * 4;
     let end = start.checked_add(stride.checked_mul(height as usize)?)?;
     if end > dib.len() {
         return None;
     }
 
-    let mut rgb = vec![0u8; width as usize * height as usize * 3];
+    // 先翻转整行，再从前往后压成 RGB。每个像素读取 3/4 字节、写入 3 字节，
+    // 写指针始终落在已读区域，不必另分配整张图。校验失败时保留原始指纹。
+    if !top_down {
+        for y in 0..height as usize / 2 {
+            let (front, back) = dib[start..end].split_at_mut((height as usize - 1 - y) * stride);
+            front[y * stride..][..stride].swap_with_slice(&mut back[..stride]);
+        }
+    }
     for y in 0..height as usize {
-        let source_y = if top_down { y } else { height as usize - 1 - y };
-        let row = start + source_y * stride;
+        let row = start + y * stride;
         for x in 0..width as usize {
             let pixel = &dib[row + x * (bits as usize / 8)..];
             let (r, g, b) = match masks {
@@ -752,12 +756,12 @@ fn decode_dib(dib: &[u8]) -> Option<(u32, u32, Vec<u8>)> {
                 None => (pixel[2], pixel[1], pixel[0]),
             };
             let out = (y * width as usize + x) * 3;
-            rgb[out] = r;
-            rgb[out + 1] = g;
-            rgb[out + 2] = b;
+            dib[out] = r;
+            dib[out + 1] = g;
+            dib[out + 2] = b;
         }
     }
-    Some((width, height, rgb))
+    Some((width, height, &dib[..width as usize * height as usize * 3]))
 }
 
 fn channel(value: u32, mask: u32) -> u8 {
@@ -807,9 +811,26 @@ mod tests {
         dib.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
         dib.extend_from_slice(&[0, 255, 0, 255, 255, 255, 0, 0]);
 
-        let (width, height, rgb) = decode_dib(&dib).unwrap();
+        let (width, height, rgb) = decode_dib(&mut dib).unwrap();
         assert_eq!((width, height), (2, 2));
         assert_eq!(rgb, vec![0, 255, 0, 255, 255, 255, 255, 0, 0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn odd_height_bgra_reuses_input_and_preserves_middle_row() {
+        let mut dib = header(2, 3, 32, 0);
+        for n in 0..6 {
+            dib.extend_from_slice(&[n, 10 + n, 20 + n, 255]);
+        }
+        let original = dib.as_ptr();
+        let (_, _, rgb) = decode_dib(&mut dib).unwrap();
+        assert_eq!(original, rgb.as_ptr());
+        assert_eq!(
+            rgb,
+            &[
+                24, 14, 4, 25, 15, 5, 22, 12, 2, 23, 13, 3, 20, 10, 0, 21, 11, 1
+            ]
+        );
     }
 
     #[test]
@@ -818,16 +839,16 @@ mod tests {
         let mut dib = header(2, 2, 24, 0);
         dib.extend_from_slice(&[0, 0, 255, 255, 0, 0, 0, 0]);
         dib.extend_from_slice(&[0, 255, 0, 255, 255, 255, 0, 0]);
-        let (dib_width, dib_height, dib_rgb) = decode_dib(&dib).unwrap();
+        let (dib_width, dib_height, dib_rgb) = decode_dib(&mut dib).unwrap();
 
-        let png = encode_png(dib_width, dib_height, &dib_rgb).unwrap();
+        let png = encode_png(dib_width, dib_height, dib_rgb).unwrap();
         let (png_width, png_height, png_rgb) = decode_png(&png).unwrap();
 
         assert_eq!((png_width, png_height), (dib_width, dib_height));
         assert_eq!(png_rgb, dib_rgb);
         assert_eq!(
             image_fingerprint(png_width, png_height, &png_rgb),
-            image_fingerprint(dib_width, dib_height, &dib_rgb)
+            image_fingerprint(dib_width, dib_height, dib_rgb)
         );
     }
 
@@ -852,7 +873,7 @@ mod tests {
         dib.extend_from_slice(&0x000000FFu32.to_le_bytes());
         dib.extend_from_slice(&0x00123456u32.to_le_bytes());
 
-        let (_, _, rgb) = decode_dib(&dib).unwrap();
+        let (_, _, rgb) = decode_dib(&mut dib).unwrap();
         assert_eq!(rgb, vec![0x12, 0x34, 0x56]);
     }
 
@@ -866,14 +887,14 @@ mod tests {
         dib[48..52].copy_from_slice(&0x000000FFu32.to_le_bytes());
         dib.extend_from_slice(&0x00123456u32.to_le_bytes());
 
-        let (_, _, rgb) = decode_dib(&dib).unwrap();
+        let (_, _, rgb) = decode_dib(&mut dib).unwrap();
         assert_eq!(rgb, vec![0x12, 0x34, 0x56]);
     }
 
     #[test]
     fn unsupported_dib_is_skipped() {
-        assert!(decode_dib(&header(1, 1, 8, 0)).is_none());
-        assert!(decode_dib(&header(0, 1, 24, 0)).is_none());
+        assert!(decode_dib(&mut header(1, 1, 8, 0)).is_none());
+        assert!(decode_dib(&mut header(0, 1, 24, 0)).is_none());
     }
 
     #[test]
@@ -905,12 +926,9 @@ mod tests {
         let mut b = header(1, -1, 32, 0);
         b.extend_from_slice(&[0, 0, 255, 0]);
 
-        let (wa, ha, pa) = decode_dib(&a).unwrap();
-        let (wb, hb, pb) = decode_dib(&b).unwrap();
-        assert_eq!(
-            image_fingerprint(wa, ha, &pa),
-            image_fingerprint(wb, hb, &pb)
-        );
+        let (wa, ha, pa) = decode_dib(&mut a).unwrap();
+        let (wb, hb, pb) = decode_dib(&mut b).unwrap();
+        assert_eq!(image_fingerprint(wa, ha, pa), image_fingerprint(wb, hb, pb));
     }
 
     #[test]

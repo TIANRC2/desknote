@@ -426,7 +426,7 @@ fn copy_selection(
         deliver::Payload {
             html: html.clone(),
             text: text.clone(),
-            preview: preview.unwrap_or_else(|| text.clone()),
+            preview: deliver::stash_preview(preview.as_deref().unwrap_or(&text)),
             images: images.clone(),
             files: files.clone(),
             segments,
@@ -1098,8 +1098,6 @@ pub fn run() {
                         .build(),
                 )?;
             }
-            hud::create(app.handle());
-            panel::create(app.handle());
             if let Err(error) = create_tray(app.handle()) {
                 log::error!("托盘图标创建失败: {error}");
             }
