@@ -944,13 +944,20 @@ fn reveal_folder(dir: String) -> Result<(), String> {
 }
 
 // 开机自启写当前用户的注册表 Run 项，不需要管理员权限
+// 开发版是控制台程序且依赖 Vite 开发服务器，写进自启会弹终端、页面也打不开
 #[tauri::command]
 fn autostart_enabled(app: tauri::AppHandle) -> bool {
+    if cfg!(debug_assertions) {
+        return false;
+    }
     app.autolaunch().is_enabled().unwrap_or(false)
 }
 
 #[tauri::command]
 fn set_autostart(app: tauri::AppHandle, enabled: bool) -> Result<(), String> {
+    if cfg!(debug_assertions) {
+        return Err("开发版不支持开机自启，请安装正式版后再开启".to_string());
+    }
     let manager = app.autolaunch();
     if enabled {
         manager.enable()
