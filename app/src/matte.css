@@ -1,0 +1,522 @@
+/* 「实色」界面风格：由设置里的「界面风格」切换，只在 html[data-ui-style='matte'] 下生效。
+   思路是不改 Glisse 的组件结构和交互，只覆盖表面：去掉所有背景模糊与折射，
+   换成不透明实色、1px 发丝描边和短阴影。玻璃风格的原有样式保持不变。 */
+
+html[data-ui-style='matte'] {
+  --dt-paper: #ffffff;
+  --dt-desk: #f3f4f6;
+  --dt-desk-2: #eceef1;
+  --dt-ink: #202124;
+  --dt-ink-2: #6b6b70;
+  --dt-ink-3: #9a9aa0;
+  --dt-hair: #e3e4e8;
+  --dt-hair-strong: #c9cbd1;
+  --dt-accent: #0b63f6;
+  --dt-accent-soft: rgba(11, 99, 246, 0.12);
+  --dt-danger: #c4322b;
+  --dt-sticky: #ffd60a;
+
+  /* 把 Glisse 自己的变量指到实色色板，组件默认的圆角胶囊另由下面的规则收紧 */
+  --lg-foreground: var(--dt-ink);
+  --lg-muted: var(--dt-ink-2);
+  --lg-ring: var(--dt-accent);
+  --lg-hover: rgba(32, 33, 36, 0.05);
+  --lg-selection: rgba(32, 33, 36, 0.08);
+  --lg-highlight: var(--dt-desk-2);
+  --lg-separator: var(--dt-hair);
+  --lg-destructive: var(--dt-danger);
+  --lg-fill: var(--dt-ink);
+  --lg-segment-label: var(--dt-ink);
+  --lg-scrim: rgba(32, 33, 36, 0.22);
+}
+
+/* 关掉所有背景模糊：Glisse 的玻璃层、SVG 折射滤镜、滚动边缘柔化、开关圆钮 */
+html[data-ui-style='matte'] *,
+html[data-ui-style='matte'] *::before,
+html[data-ui-style='matte'] *::after {
+  -webkit-backdrop-filter: none !important;
+  backdrop-filter: none !important;
+}
+
+/* 玻璃层自带的高光、折射画布、菜单按压渐变都去掉 */
+html[data-ui-style='matte'] .lg-glass {
+  background-image: none !important;
+  filter: none !important;
+  box-shadow: none;
+}
+
+html[data-ui-style='matte'] .lg-glass::after,
+html[data-ui-style='matte'] .lg-drawn,
+html[data-ui-style='matte'] .lg-menu-card::after {
+  display: none !important;
+}
+
+/* ---------- 工具栏 ---------- */
+
+html[data-ui-style='matte'] .lg-toolbar-group.lg-glass {
+  height: 36px;
+  gap: 2px;
+  padding: 0 4px;
+  border: 1px solid var(--dt-hair);
+  border-radius: 11px;
+  background-color: var(--dt-paper);
+  color: var(--dt-ink);
+  box-shadow: 0 1px 0 rgba(32, 33, 36, 0.04);
+}
+
+html[data-ui-style='matte'] .lg-toolbar-item {
+  border-radius: 8px;
+  color: var(--dt-ink);
+}
+
+html[data-ui-style='matte'] .lg-toolbar-item:only-child {
+  height: 34px;
+  margin-inline: -3px;
+  border-radius: 8px;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui-style='matte'] .lg-toolbar-item:hover:not(:disabled) {
+    background-image: none;
+    background-color: var(--dt-desk-2);
+  }
+}
+
+html[data-ui-style='matte'] .lg-toolbar-item:is([aria-pressed='true'], [data-pressed]):not(:disabled) {
+  background-color: var(--dt-ink);
+  color: #fff;
+}
+
+/* ---------- 按钮 ---------- */
+
+html[data-ui-style='matte'] .lg-button.lg-glass {
+  border: 1px solid var(--dt-hair);
+  border-radius: 9px;
+  background-color: var(--dt-paper);
+  color: var(--dt-ink);
+  box-shadow: 0 1px 0 rgba(32, 33, 36, 0.04);
+  transition:
+    background-color 0.14s ease,
+    border-color 0.14s ease,
+    box-shadow 0.14s ease;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui-style='matte'] .lg-button.lg-glass:hover:not(:disabled, [data-loading]) {
+    border-color: var(--dt-hair-strong);
+    background-color: #fafafa;
+    box-shadow: 0 2px 6px -2px rgba(32, 33, 36, 0.14);
+  }
+}
+
+html[data-ui-style='matte'] .lg-button.lg-glass:is(:active, [data-pressed]):not(:disabled) {
+  background-color: var(--dt-desk);
+  box-shadow: none;
+}
+
+html[data-ui-style='matte'] .lg-button.lg-glass:disabled {
+  border-color: var(--dt-hair);
+  background-color: var(--dt-desk);
+  color: var(--dt-ink-3);
+  opacity: 1;
+}
+
+/* 主操作：实心墨色 */
+html[data-ui-style='matte'] .lg-button.lg-glass[data-variant='filled'] {
+  border-color: color-mix(in srgb, var(--lg-button-fill) 100%, transparent);
+  background-color: var(--lg-button-fill);
+  color: #fff;
+  box-shadow: 0 1px 0 rgba(0, 0, 0, 0.18);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui-style='matte'] .lg-button.lg-glass[data-variant='filled']:hover:not(:disabled, [data-loading]) {
+    border-color: color-mix(in srgb, var(--lg-button-fill) 90%, #fff);
+    background-color: color-mix(in srgb, var(--lg-button-fill) 90%, #fff);
+    box-shadow: 0 2px 6px -2px rgba(32, 33, 36, 0.2);
+  }
+}
+
+html[data-ui-style='matte'] .lg-button.lg-glass[data-variant='filled']:is(:active, [data-pressed]):not(:disabled) {
+  background-color: color-mix(in srgb, var(--lg-button-fill) 85%, #000);
+}
+
+/* 危险操作：浅红纸面 + 红字，不再是红色玻璃 */
+html[data-ui-style='matte'] .lg-button.lg-glass[data-destructive]:not([data-variant='filled']) {
+  --lg-button-fill: #fdf5f4;
+  border-color: #f0d2d0;
+  background-color: #fdf5f4;
+  color: var(--dt-danger);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui-style='matte'] .lg-button.lg-glass[data-destructive]:not([data-variant='filled']):hover:not(:disabled, [data-loading]) {
+    border-color: #e5b5b1;
+    background-color: #fbeceb;
+  }
+}
+
+html[data-ui-style='matte'] .lg-button.lg-glass[data-destructive]:not([data-variant='filled']):is(:active, [data-pressed]):not(:disabled) {
+  background-color: #f8e2e0;
+}
+
+/* 顶部删除按钮：图标按钮大小，浅红纸片 */
+html[data-ui-style='matte'] .top-delete.lg-glass {
+  border-radius: 11px;
+}
+
+/* 查找栏的关闭按钮原本是半透明红色玻璃，换成实心危险色 */
+html[data-ui-style='matte'] .find-bar .find-close-btn.lg-glass {
+  --lg-button-fill: var(--dt-danger);
+  border-color: var(--dt-danger);
+  border-radius: 10px;
+}
+
+/* 更新入口保留黄底圆形与进度按钮的样式，只补上实色描边 */
+html[data-ui-style='matte'] .update-dock .update-menu > .lg-button {
+  border-color: #e0b800;
+  border-radius: 50%;
+  background-color: var(--dt-sticky);
+  color: #3a2b00;
+  box-shadow:
+    inset 0 0 0 0.5px rgba(0, 0, 0, 0.08),
+    0 2px 0 #d9ae00,
+    0 4px 10px -4px rgba(58, 43, 0, 0.35);
+}
+
+html[data-ui-style='matte'] .update-dock .update-menu > .lg-button:hover {
+  border-color: #e0b800;
+  background-color: #ffe14d;
+}
+
+html[data-ui-style='matte'] .update-dock .update-menu > .lg-button:active {
+  background-color: #f0c400;
+  box-shadow: 0 1px 0 #d9ae00;
+}
+
+html[data-ui-style='matte'] .update-dock .lg-button.update-bar {
+  border-color: #e8ae00;
+  border-radius: 16px;
+  background-color: #fff3b8;
+  color: #3a2b00;
+  box-shadow: none;
+}
+
+/* ---------- 菜单 / 右键菜单 ---------- */
+
+html[data-ui-style='matte'] .lg-menu-card {
+  border-radius: 12px;
+  color: var(--dt-ink);
+  font-size: 13px;
+}
+
+html[data-ui-style='matte'] .lg-menu-surface.lg-glass {
+  border: 1px solid var(--dt-hair) !important;
+  border-radius: inherit;
+  background-color: var(--dt-paper) !important;
+  box-shadow:
+    0 12px 32px -12px rgba(32, 33, 36, 0.3),
+    0 2px 5px rgba(32, 33, 36, 0.07) !important;
+}
+
+html[data-ui-style='matte'] .lg-menu-content {
+  padding: 5px;
+}
+
+html[data-ui-style='matte'] .lg-menu-item {
+  min-height: 32px;
+  gap: 9px;
+  padding: 6px 9px;
+  border-radius: 7px;
+  font-size: 13px;
+}
+
+html[data-ui-style='matte'] .lg-menu-item:hover:not(:disabled),
+html[data-ui-style='matte'] .lg-menu-item:focus-visible {
+  background: var(--dt-desk-2);
+}
+
+html[data-ui-style='matte'] .lg-menu-plate {
+  border-radius: 7px;
+  background: var(--dt-desk-2);
+}
+
+html[data-ui-style='matte'] .lg-menu-separator {
+  margin: 5px 4px;
+  border-top: 1px solid var(--dt-hair);
+}
+
+html[data-ui-style='matte'] .lg-menu-icon > svg {
+  width: 16px;
+  height: 16px;
+}
+
+html[data-ui-style='matte'] .lg-menu-item[data-destructive] {
+  color: var(--dt-danger);
+}
+
+/* ---------- 设置面板 Sheet ---------- */
+
+html[data-ui-style='matte'] .lg-sheet-panel.lg-glass {
+  border: 1px solid var(--dt-hair);
+  border-radius: 16px;
+  background-color: var(--dt-paper);
+  box-shadow:
+    0 20px 48px -22px rgba(32, 33, 36, 0.28),
+    0 2px 6px rgba(32, 33, 36, 0.05);
+}
+
+html[data-ui-style='matte'] .lg-sheet-handle {
+  background: #cfd1d6;
+}
+
+html[data-ui-style='matte'] .lg-sheet-bar {
+  border-bottom: 1px solid var(--dt-hair);
+}
+
+html[data-ui-style='matte'] .lg-sheet-bar .lg-sheet-title {
+  font-size: 16px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+}
+
+html[data-ui-style='matte'] .lg-sheet-close.lg-button,
+html[data-ui-style='matte'] .lg-sheet-action.lg-button {
+  border-color: transparent;
+  background-color: transparent;
+  box-shadow: none;
+  color: var(--dt-ink-2);
+}
+
+@media (hover: hover) and (pointer: fine) {
+  html[data-ui-style='matte'] .lg-sheet-close.lg-button:hover:not(:disabled),
+  html[data-ui-style='matte'] .lg-sheet-action.lg-button:hover:not(:disabled) {
+    border-color: transparent;
+    background-color: var(--dt-desk-2);
+    box-shadow: none;
+    color: var(--dt-ink);
+  }
+}
+
+html[data-ui-style='matte'] .settings {
+  gap: 22px;
+  padding: 6px 22px 28px;
+}
+
+html[data-ui-style='matte'] .settings-group-title {
+  margin-bottom: 4px;
+  padding: 0;
+  color: var(--dt-ink-2);
+}
+
+html[data-ui-style='matte'] .settings-rows {
+  overflow: visible;
+  border: 0;
+  border-radius: 0;
+  background: transparent;
+}
+
+html[data-ui-style='matte'] .settings-row {
+  min-height: 46px;
+  padding: 7px 0;
+}
+
+html[data-ui-style='matte'] .settings-row + .settings-row {
+  border-top: 1px solid var(--dt-hair);
+}
+
+html[data-ui-style='matte'] .settings-label {
+  font-size: 13px;
+}
+
+html[data-ui-style='matte'] .settings-note,
+html[data-ui-style='matte'] .settings-path {
+  margin-left: 0;
+  margin-right: 0;
+}
+
+html[data-ui-style='matte'] .settings .shortcut-field.lg-glass {
+  min-width: 156px;
+  height: 30px;
+  border-radius: 8px;
+}
+
+html[data-ui-style='matte'] .settings .shortcut-field.is-recording {
+  border-color: var(--dt-accent);
+  box-shadow: 0 0 0 3px var(--dt-accent-soft);
+}
+
+html[data-ui-style='matte'] .shortcut-field kbd,
+html[data-ui-style='matte'] .clip-keys kbd {
+  border: 1px solid var(--dt-hair);
+  border-bottom-width: 2px;
+  background: var(--dt-paper);
+  box-shadow: none;
+}
+
+/* ---------- 开关 ---------- */
+
+html[data-ui-style='matte'] .lg-switch-track {
+  background: #cfd1d6;
+}
+
+html[data-ui-style='matte'] .lg-switch-fill {
+  background: var(--dt-accent);
+}
+
+html[data-ui-style='matte'] .lg-switch-thumb {
+  box-shadow:
+    0 1px 2px rgba(32, 33, 36, 0.28),
+    0 0 0 0.5px rgba(32, 33, 36, 0.08);
+}
+
+html[data-ui-style='matte'] .lg-thumb-face {
+  background: var(--dt-paper);
+}
+
+html[data-ui-style='matte'] .lg-switch-inset {
+  display: none;
+}
+
+/* ---------- 分段控件 ---------- */
+
+html[data-ui-style='matte'] .lg-segmented {
+  border-radius: 9px;
+}
+
+html[data-ui-style='matte'] .lg-segmented > .lg-tab-bar-glass {
+  border: 1px solid var(--dt-hair);
+  border-radius: 9px;
+  background: var(--dt-desk-2) !important;
+  box-shadow: none;
+}
+
+html[data-ui-style='matte'] .lg-segmented .lg-tab {
+  border-radius: 7px;
+  color: var(--dt-ink-2);
+  font-size: 12px;
+  font-weight: 500;
+  transition: color 0.14s ease;
+}
+
+html[data-ui-style='matte'] .lg-segmented .lg-tab[data-selected] {
+  color: var(--dt-ink);
+  font-weight: 600;
+}
+
+html[data-ui-style='matte'] .lg-segmented .lg-tab[data-selected] > .lg-tab-face {
+  color: var(--dt-ink) !important;
+}
+
+/* 按压时的放大镜和折射副本在实色风格里没有意义，直接用滑块本身 */
+html[data-ui-style='matte'] .lg-segmented .lg-tab-lens,
+html[data-ui-style='matte'] .lg-segmented .lg-tab-lensed {
+  display: none !important;
+}
+
+html[data-ui-style='matte'] .lg-segmented[data-lifted] .lg-segmented-thumb {
+  opacity: 1;
+  transition-duration: 0.14s;
+}
+
+html[data-ui-style='matte'] .lg-segmented-thumb {
+  border-radius: 7px;
+  background: var(--dt-paper);
+  box-shadow:
+    0 1px 2px rgba(32, 33, 36, 0.1),
+    0 0 0 1px var(--dt-hair);
+}
+
+/* ---------- 输入框 / 查找栏 ---------- */
+
+html[data-ui-style='matte'] .lg-input.lg-glass {
+  border: 1px solid var(--dt-hair);
+  border-radius: 10px;
+  background-color: var(--dt-paper);
+  color: var(--dt-ink);
+  box-shadow: 0 1px 0 rgba(32, 33, 36, 0.04);
+}
+
+html[data-ui-style='matte'] .lg-toolbar .lg-input {
+  height: 36px;
+  border-radius: 10px;
+}
+
+html[data-ui-style='matte'] .find-field {
+  --lg-ring: var(--dt-accent);
+}
+
+html[data-ui-style='matte'] .lg-input[data-focus-ring] {
+  outline: none;
+  border-color: var(--dt-accent);
+  box-shadow: 0 0 0 3px var(--dt-accent-soft);
+}
+
+html[data-ui-style='matte'] .lg-input input {
+  color: var(--dt-ink);
+  font-size: 13px;
+}
+
+html[data-ui-style='matte'] .lg-input input::placeholder {
+  color: var(--dt-ink-3);
+}
+
+html[data-ui-style='matte'] .lg-input-icon {
+  color: var(--dt-ink-2);
+  opacity: 1;
+}
+
+html[data-ui-style='matte'] .lg-input-trailing {
+  color: var(--dt-ink-3);
+}
+
+/* ---------- 对话框 / Modal ---------- */
+
+html[data-ui-style='matte'] .lg-modal-card.lg-dialog-card.lg-glass,
+html[data-ui-style='matte'] .lg-dialog-card.lg-glass {
+  border: 1px solid var(--dt-hair);
+  border-radius: 14px;
+  background-color: var(--dt-paper);
+  box-shadow:
+    0 20px 48px -20px rgba(32, 33, 36, 0.3),
+    0 2px 6px rgba(32, 33, 36, 0.06);
+}
+
+html[data-ui-style='matte'] .lg-modal-bar.lg-sheet-bar {
+  border-bottom: 1px solid var(--dt-hair);
+}
+
+html[data-ui-style='matte'] .lg-modal-bar .lg-sheet-title {
+  font-size: 15px;
+  font-weight: 650;
+}
+
+/* ---------- 应用内直接使用 Glass 的地方 ---------- */
+
+html[data-ui-style='matte'] .selection-pill.lg-glass {
+  border: 1px solid var(--dt-ink);
+  border-radius: 13px;
+  background-color: var(--dt-ink);
+  color: #fff;
+  box-shadow: 0 4px 12px -4px rgba(32, 33, 36, 0.3);
+}
+
+html[data-ui-style='matte'] .clip-root > .clip-surface.lg-glass {
+  border: 1px solid var(--dt-hair);
+  border-radius: 8px;
+  background-color: var(--dt-paper);
+  box-shadow: 0 12px 32px -14px rgba(32, 33, 36, 0.25);
+}
+
+/* ---------- 全部便笺 ---------- */
+
+html[data-ui-style='matte'] .overview-icon-button.lg-button {
+  border-radius: 10px;
+}
+
+html[data-ui-style='matte'] .overview-actions .overview-select.is-on.lg-button {
+  border-color: rgba(11, 99, 246, 0.22);
+  background-color: rgba(11, 99, 246, 0.1);
+  color: var(--dt-accent);
+  box-shadow: none;
+}

@@ -139,3 +139,31 @@ export function saveCacheDir(value: string) {
   else localStorage.removeItem(CACHE_DIR_KEY)
   persistSettings()
 }
+
+export type UiStyle = 'glass' | 'matte'
+
+const UI_STYLE_KEY = 'desknote.uiStyle'
+
+// 默认保留玻璃风格；实色风格只覆盖样式，不改组件结构
+export function loadUiStyle(): UiStyle {
+  return localStorage.getItem(UI_STYLE_KEY) === 'matte' ? 'matte' : 'glass'
+}
+
+export function applyUiStyle() {
+  const style = loadUiStyle()
+  document.documentElement.dataset.uiStyle = style
+  // 从玻璃切到实色时，清掉已经画好的 rim 内联样式；切回玻璃由 repaintGlass 补回
+  if (style === 'matte') {
+    for (const el of document.querySelectorAll<HTMLElement>('.lg-glass')) {
+      el.style.removeProperty('--lg-rim')
+      el.style.removeProperty('--lg-rim-bright')
+      el.removeAttribute('data-rim')
+    }
+  }
+}
+
+export function saveUiStyle(value: UiStyle) {
+  localStorage.setItem(UI_STYLE_KEY, value)
+  persistSettings()
+  applyUiStyle()
+}

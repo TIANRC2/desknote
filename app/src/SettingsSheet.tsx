@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, SegmentedControl, Sheet, Switch } from 'glisse'
+import { Button, SegmentedControl, Sheet, Switch, repaintGlass } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './env'
@@ -23,8 +23,10 @@ import {
   saveDeleteOnPaste,
   saveReferenceAttachments,
   saveSaveDir,
+  loadUiStyle,
+  saveUiStyle,
 } from './settings'
-import type { CloseBehavior } from './settings'
+import type { CloseBehavior, UiStyle } from './settings'
 
 type Field = keyof Hotkeys
 
@@ -61,6 +63,7 @@ export function SettingsSheet({
     check: checkUpdate,
     download: downloadUpdate,
   } = useUpdater()
+  const [uiStyle, setUiStyle] = useState<UiStyle>(loadUiStyle)
   const [closeBehavior, setCloseBehavior] = useState<CloseBehavior>(loadCloseBehavior)
   const [autostart, setAutostart] = useState(false)
   const [autostartError, setAutostartError] = useState('')
@@ -91,6 +94,7 @@ export function SettingsSheet({
     if (!open) return
     setHotkeys(loadHotkeys())
     setError('')
+    setUiStyle(loadUiStyle())
     setCloseBehavior(loadCloseBehavior())
     setAutoAddImage(loadAutoAddImage())
     setAutoAddText(loadAutoAddText())
@@ -269,6 +273,36 @@ export function SettingsSheet({
       className="settings-sheet"
     >
       <div className="settings" ref={trackScroll}>
+        <section className="settings-group" aria-labelledby="settings-appearance">
+          <h3 className="settings-group-title" id="settings-appearance">
+            外观
+          </h3>
+          <div className="settings-rows">
+            <div className="settings-row">
+              <span className="settings-label">
+                界面风格
+                <span className="settings-hint">实色风格不使用模糊和折射，内存占用更低</span>
+              </span>
+              <SegmentedControl
+                data-lg-no-drag
+                aria-label="界面风格"
+                size="sm"
+                items={[
+                  { value: 'glass', label: '玻璃' },
+                  { value: 'matte', label: '实色' },
+                ]}
+                value={uiStyle}
+                onValueChange={value => {
+                  const next: UiStyle = value === 'matte' ? 'matte' : 'glass'
+                  setUiStyle(next)
+                  saveUiStyle(next)
+                  if (next === 'glass') repaintGlass()
+                }}
+              />
+            </div>
+          </div>
+        </section>
+
         <section className="settings-group" aria-labelledby="settings-keys">
           <h3 className="settings-group-title" id="settings-keys">
             快捷键
