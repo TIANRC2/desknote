@@ -1,7 +1,7 @@
 import { Extension, Node } from '@tiptap/core'
 import type { Editor } from '@tiptap/core'
 import Image from '@tiptap/extension-image'
-import { NodeSelection, Plugin, PluginKey, TextSelection } from '@tiptap/pm/state'
+import { NodeSelection, Plugin, PluginKey, Selection, TextSelection } from '@tiptap/pm/state'
 import type { EditorState } from '@tiptap/pm/state'
 import { Decoration, DecorationSet } from '@tiptap/pm/view'
 import type { EditorView } from '@tiptap/pm/view'
@@ -357,10 +357,15 @@ export const SelectedImages = Extension.create({
               const { selection } = view.state
               if (selection instanceof TextSelection && selection.empty) {
                 const forward = event.key === 'ArrowRight'
+                // 文档末尾的补位 <br>/分隔图会让浏览器先把光标挪过去，再被 ProseMirror
+                // 拉回原位，表现为向右抖动一下；直接吃掉这次按键
+                if (forward && selection.head === Selection.atEnd(view.state.doc).head) {
+                  return true
+                }
                 const node = forward ? selection.$head.nodeAfter : selection.$head.nodeBefore
                 // 光标紧挨内联原子节点（图片/附件卡片）时，浏览器会把光标放进节点里，
                 // ProseMirror 读回成 NodeSelection；这里直接跨过去
-                if (node?.isInline && node.isAtom) {
+                if (node && !node.isText && node.isInline && node.isAtom) {
                   const pos = forward
                     ? selection.head + node.nodeSize
                     : selection.head - node.nodeSize
