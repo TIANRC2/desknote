@@ -36,7 +36,7 @@ export function selectionInfo(editor: Editor): SelectionInfo {
       if (node.type.name === 'image') images.add(pos)
       if (node.type.name === 'file') files += 1
     })
-    chars += editor.state.doc.textBetween(from, to, '\n').trim().length
+    chars += editor.state.doc.textBetween(from, to, '').trim().length
   }
 
   return { text: chars > 0, chars, images: images.size, files }
