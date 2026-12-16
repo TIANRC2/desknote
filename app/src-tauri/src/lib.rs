@@ -1012,14 +1012,16 @@ fn open_overview(app: tauri::AppHandle) -> Result<(), String> {
 
 #[tauri::command]
 fn reveal_folder(dir: String) -> Result<(), String> {
-    let target = HSTRING::from(PathBuf::from(dir).as_os_str());
-    if unsafe { ShellExecuteW(None, w!("open"), &target, None, None, SW_SHOWNORMAL) }.0 as usize
-        > 32
-    {
-        Ok(())
-    } else {
-        Err("无法打开文件夹".to_string())
+    let target = PathBuf::from(&dir);
+    if !target.is_dir() {
+        return Err("找不到这个文件夹".to_string());
     }
+    // 直接拉起 explorer.exe；用 ShellExecute 对目录执行 open 会被系统外壳拒绝
+    std::process::Command::new("explorer.exe")
+        .arg(&target)
+        .spawn()
+        .map(|_| ())
+        .map_err(|error| error.to_string())
 }
 
 // 开机自启写当前用户的注册表 Run 项，不需要管理员权限
