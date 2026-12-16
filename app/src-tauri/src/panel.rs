@@ -1,6 +1,5 @@
-use std::sync::{LazyLock, Mutex, mpsc};
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, Ordering};
-use std::time::{Duration, Instant};
 
 use tauri::{
     AppHandle, Emitter, Manager, PhysicalPosition, WebviewUrl, WebviewWindow, WebviewWindowBuilder,
@@ -19,55 +18,6 @@ use windows::Win32::UI::WindowsAndMessaging::{
 use crate::hud;
 
 const LABEL: &str = "clipboard";
-// 面板隐藏超过这个时间就销毁 WebView，避免常驻保留挂起 renderer 的私有内存
-const IDLE_DESTROY: Duration = Duration::from_secs(60);
-
-static PANEL_LOCK: Mutex<()> = Mutex::new(());
-static IDLE_SENDER: LazyLock<mpsc::Sender<(AppHandle, bool)>> = LazyLock::new(|| {
-    let (tx, rx) = mpsc::channel();
-    std::thread::spawn(move || idle_reaper(rx));
-    tx
-});
-
-fn idle_reaper(rx: mpsc::Receiver<(AppHandle, bool)>) {
-    let mut deadline: Option<Instant> = None;
-    let mut app: Option<AppHandle> = None;
-    loop {
-        let msg = match deadline {
-            Some(at) => match rx.recv_timeout(at.saturating_duration_since(Instant::now())) {
-                Ok(message) => Some(message),
-                Err(mpsc::RecvTimeoutError::Timeout) => None,
-                Err(mpsc::RecvTimeoutError::Disconnected) => return,
-            },
-            None => match rx.recv() {
-                Ok(message) => Some(message),
-                Err(_) => return,
-            },
-        };
-        match msg {
-            Some((handle, active)) => {
-                app = Some(handle);
-                deadline = if active {
-                    None
-                } else {
-                    Some(Instant::now() + IDLE_DESTROY)
-                };
-            }
-            None => {
-                deadline = None;
-                if let Some(handle) = app.take() {
-                    let _guard = PANEL_LOCK.lock().unwrap();
-                    if !SHOWN.load(Ordering::Relaxed) {
-                        if let Some(window) = handle.get_webview_window(LABEL) {
-                            let _ = window.destroy();
-                        }
-                        HWND_VALUE.store(0, Ordering::Relaxed);
-                    }
-                }
-            }
-        }
-    }
-}
 
 // 弹出面板前焦点所在的窗口；点条目时把内容投递给它
 static TARGET: Mutex<Option<(isize, u32)>> = Mutex::new(None);
@@ -185,8 +135,7 @@ pub fn show(app: &AppHandle) {
 
     // 贴着输入光标弹出；拿不到光标（浏览器/UWP 自绘光标）就退到鼠标位置
     let anchor = caret_point(thread).or_else(cursor_point);
-    let _guard = PANEL_LOCK.lock().unwrap();
-    // 仅由快捷键后台线程调用，首次呼出或闲置销毁后重新创建 WebView。
+    // 仅由快捷键后台线程调用，首次呼出时才创建 WebView。
     let Some(window) = app.get_webview_window(LABEL).or_else(|| create(app)) else {
         return;
     };
@@ -199,20 +148,17 @@ pub fn show(app: &AppHandle) {
     let _ = window.show();
     SHOWN.store(true, Ordering::Relaxed);
     MOUSE_DOWN.store(false, Ordering::Relaxed);
-    let _ = IDLE_SENDER.send((app.clone(), true));
     let _ = app.emit("desknote-stash", ());
 }
 
 pub fn hide(app: &AppHandle) {
-    let _guard = PANEL_LOCK.lock().unwrap();
     let Some(window) = app.get_webview_window(LABEL) else {
         return;
     };
-    // 先挂起释放渲染进程占用；闲置 60 秒后再销毁，重新打开时重建
+    // 隐藏后挂起 WebView2 释放渲染进程内存，下次打开保留页面，省去重建耗时
     SHOWN.store(false, Ordering::Relaxed);
     let _ = window.hide();
     crate::webview_mem::suspend(&window);
-    let _ = IDLE_SENDER.send((app.clone(), false));
 }
 
 pub fn is_shown() -> bool {
