@@ -257,13 +257,18 @@ export function Overview() {
     void reload()
   }, [reload])
 
-  // 从便笺窗口保存后切回来，列表跟着更新
+  // 从便笺窗口保存后切回来，列表跟着更新；刚打开时的首次聚焦不算
   useEffect(() => {
     if (!isTauri()) return
     let stop: (() => void) | undefined
+    let blurred = false
     void getCurrentWebviewWindow()
       .onFocusChanged(({ payload }) => {
-        if (payload) void reload()
+        if (!payload) blurred = true
+        else if (blurred) {
+          blurred = false
+          void reload()
+        }
       })
       .then(unlisten => {
         stop = unlisten

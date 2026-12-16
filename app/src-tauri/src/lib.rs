@@ -8,6 +8,7 @@ mod settings;
 mod webview_mem;
 
 use std::collections::HashMap;
+use std::io::Read;
 use std::path::PathBuf;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicU32, Ordering};
@@ -371,10 +372,18 @@ fn scan_notes(dir: &std::path::Path) -> Result<Vec<NoteSummary>, String> {
             .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|elapsed| elapsed.as_millis() as u64)
             .unwrap_or(0);
-        let Ok(bytes) = std::fs::read(&path) else {
+        let Ok(file) = std::fs::File::open(&path) else {
             continue;
         };
-        let text = String::from_utf8_lossy(&bytes[..bytes.len().min(PREVIEW_BYTES)]);
+        let mut bytes = Vec::with_capacity(PREVIEW_BYTES);
+        if file
+            .take(PREVIEW_BYTES as u64)
+            .read_to_end(&mut bytes)
+            .is_err()
+        {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
         // 便笺是 HTML 片段；浏览器另存的完整网页以 <!doctype 或 <html 开头
         let head: String = text
             .trim_start_matches('\u{feff}')
@@ -1267,13 +1276,23 @@ mod tests {
         )
         .unwrap();
         std::fs::write(dir.join("日志.txt"), "x").unwrap();
+        std::fs::write(
+            dir.join("长便笺.html"),
+            "x".repeat(crate::PREVIEW_BYTES + 100),
+        )
+        .unwrap();
         std::fs::create_dir_all(dir.join("子目录.html")).unwrap();
 
         let notes = scan_notes(&dir).unwrap();
         let mut names: Vec<&str> = notes.iter().map(|note| note.name.as_str()).collect();
         names.sort();
-        assert_eq!(names, vec!["新便笺", "旧便笺"]);
-        assert!(notes.iter().all(|note| note.content.starts_with("<p>")));
+        assert_eq!(names, vec!["新便笺", "旧便笺", "长便笺"]);
+        assert!(notes
+            .iter()
+            .filter(|note| note.name != "长便笺")
+            .all(|note| note.content.starts_with("<p>")));
+        let long = notes.iter().find(|note| note.name == "长便笺").unwrap();
+        assert_eq!(long.content.len(), crate::PREVIEW_BYTES);
 
         std::fs::remove_dir_all(&dir).ok();
     }
