@@ -12,7 +12,7 @@ use windows::Win32::Graphics::Gdi::{
     DEFAULT_CHARSET, DRAW_TEXT_FORMAT, DT_END_ELLIPSIS, DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER,
     DeleteObject, DrawTextW, Ellipse, EndPaint, FF_DONTCARE, FW_NORMAL, FillRect, GetDeviceCaps,
     GetStockObject, GetTextExtentPoint32W, InvalidateRect, LOGPIXELSY, NULL_PEN, OUT_DEFAULT_PRECIS,
-    PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT,
+    PAINTSTRUCT, SelectObject, SetBkMode, SetTextColor, TRANSPARENT, UpdateWindow,
 };
 use windows::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -57,9 +57,17 @@ fn create(app: &AppHandle) -> Option<Window> {
             if let Ok(hwnd) = window.hwnd() {
                 hide_from_switcher(hwnd);
                 round_corners_hwnd(hwnd);
-                unsafe {
-                    let _ = SetWindowSubclass(hwnd, Some(hud_proc), 1, 0);
-                }
+                // 子类化必须在窗口所属线程安装，否则可能静默失败、窗口只剩白底
+                let (tx, rx) = mpsc::channel();
+                let raw = hwnd.0 as isize;
+                let _ = window.run_on_main_thread(move || {
+                    let ok = unsafe { SetWindowSubclass(HWND(raw as *mut _), Some(hud_proc), 1, 0) };
+                    if !ok.as_bool() {
+                        log::error!("提示窗口绘制挂接失败");
+                    }
+                    let _ = tx.send(());
+                });
+                let _ = rx.recv_timeout(Duration::from_secs(1));
             }
             place(&window);
             Some(window)
@@ -82,31 +90,21 @@ pub fn status(app: &AppHandle, text: &str) {
 }
 
 // 单个后台线程串行管理创建、提示和超时，连续粘贴不会为每一步创建计时线程。
+// 原生窗口开销很小，隐藏后保留窗口，避免闲置后重建。
 fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
     let mut window: Option<Window> = None;
     let mut text = String::new();
     loop {
-        let message = if window.is_none() {
+        let message = if window.is_none() || text.is_empty() {
             rx.recv().ok()
         } else {
-            let visible = !text.is_empty();
-            let timeout = if visible {
-                Duration::from_millis(VISIBLE_MS)
-            } else {
-                Duration::from_secs(60)
-            };
-            match rx.recv_timeout(timeout) {
+            match rx.recv_timeout(Duration::from_millis(VISIBLE_MS)) {
                 Ok(message) => Some(message),
                 Err(mpsc::RecvTimeoutError::Disconnected) => None,
                 Err(mpsc::RecvTimeoutError::Timeout) => {
-                    if visible {
-                        text.clear();
-                        if let Some(win) = &window {
-                            let _ = win.hide();
-                        }
-                    } else if let Some(win) = window.take() {
-                        let _ = win.destroy();
-                        text.clear();
+                    text.clear();
+                    if let Some(win) = &window {
+                        let _ = win.hide();
                     }
                     continue;
                 }
@@ -126,12 +124,13 @@ fn run(app: AppHandle, rx: mpsc::Receiver<Message>) {
                 let _ = win.hide();
             } else {
                 *TEXT.lock().unwrap() = text.clone();
+                let _ = win.show();
                 if let Ok(hwnd) = win.hwnd() {
                     unsafe {
                         let _ = InvalidateRect(Some(hwnd), None, false);
+                        let _ = UpdateWindow(hwnd);
                     }
                 }
-                let _ = win.show();
             }
         }
     }
