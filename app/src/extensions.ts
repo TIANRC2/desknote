@@ -347,6 +347,32 @@ export const SelectedImages = Extension.create({
           // 图片多选存在插件状态里，不在 ProseMirror 选区里：
           // 不拦截的话 Backspace 只会删光标旁边的图（往往是没选中的那张）
           handleKeyDown(view, event) {
+            if (
+              !event.shiftKey &&
+              !event.ctrlKey &&
+              !event.altKey &&
+              !event.metaKey &&
+              (event.key === 'ArrowLeft' || event.key === 'ArrowRight')
+            ) {
+              const { selection } = view.state
+              if (selection instanceof TextSelection && selection.empty) {
+                const forward = event.key === 'ArrowRight'
+                const node = forward ? selection.$head.nodeAfter : selection.$head.nodeBefore
+                // 光标紧挨内联原子节点（图片/附件卡片）时，浏览器会把光标放进节点里，
+                // ProseMirror 读回成 NodeSelection；这里直接跨过去
+                if (node?.isInline && node.isAtom) {
+                  const pos = forward
+                    ? selection.head + node.nodeSize
+                    : selection.head - node.nodeSize
+                  view.dispatch(
+                    view.state.tr
+                      .setSelection(TextSelection.create(view.state.doc, pos))
+                      .scrollIntoView(),
+                  )
+                  return true
+                }
+              }
+            }
             if (event.key !== 'Backspace' && event.key !== 'Delete') return false
             if (
               !selectedImagePositions(view.state).length &&
