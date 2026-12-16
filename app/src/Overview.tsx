@@ -612,7 +612,6 @@ export function Overview() {
                 ]
               : [
                   { label: '刷新', onSelect: () => void reload() },
-                  { label: '选择保存文件夹…', onSelect: () => void chooseDir() },
                   ...(dir
                     ? [
                         'separator' as const,
