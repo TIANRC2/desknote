@@ -794,15 +794,25 @@ fn create_note_window(
     static NEXT: AtomicU32 = AtomicU32::new(1);
     // 错位以上一个新建的窗口为参照；它已经关了就从来源窗口算
     static LAST: Mutex<Option<String>> = Mutex::new(None);
-    let source = LAST
+    let last = LAST
         .lock()
         .unwrap()
         .as_deref()
-        .and_then(|label| app.get_webview_window(label))
-        .or_else(|| source.cloned())
+        .and_then(|label| app.get_webview_window(label));
+    let current = source.cloned();
+    let source = last
+        .clone()
+        .or_else(|| current.clone())
         .or_else(|| app.get_webview_window("main"))
         .ok_or_else(|| "找不到主窗口".to_string())?;
     let mut config = app.config().app.windows[0].clone();
+    // 新窗口沿用当前窗口大小（从总览等非便笺窗口打开时用上一个便笺或主窗口的大小）
+    if let Some(size_from) = current.as_ref().or(Some(&source)) {
+        if let (Ok(size), Ok(scale)) = (size_from.inner_size(), size_from.scale_factor()) {
+            config.width = size.width as f64 / scale;
+            config.height = size.height as f64 / scale;
+        }
+    }
     let label = format!("note-{}", NEXT.fetch_add(1, Ordering::Relaxed));
     config.label = label.clone();
     // 先隐藏创建，定位好再显示，免得窗口先在默认位置露一下再跳过去
