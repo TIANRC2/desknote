@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useState } from 'react'
-import { Button, SegmentedControl, Sheet, Switch, repaintGlass } from 'glisse'
+import { Button, SegmentedControl, Sheet, Switch, clearGlass, repaintGlass } from 'glisse'
 import { SpringScrollbar } from './SpringScrollbar'
 import { invoke } from '@tauri-apps/api/core'
 import { isTauri } from './env'
@@ -296,7 +296,8 @@ export function SettingsSheet({
                   const next: UiStyle = value === 'matte' ? 'matte' : 'glass'
                   setUiStyle(next)
                   saveUiStyle(next)
-                  if (next === 'glass') repaintGlass()
+                  if (next === 'matte') clearGlass()
+                  else repaintGlass()
                 }}
               />
             </div>

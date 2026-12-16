@@ -3009,11 +3009,41 @@ function paintRim(element, moving = false, kept = false) {
 function rimless(element) {
 	if (!element.hasAttribute("data-rim")) paintRim(element);
 }
-/** 从实色切回玻璃时，为已经挂载、还没画过 rim 的元素补画。 */
+/** 切到实色时清掉玻璃阶段留下的内联图片、SVG 滤镜和派生缓存。 */
+function clearGlass() {
+	for (const element of document.querySelectorAll(".lg-glass")) {
+		element.style.removeProperty("--lg-rim");
+		element.style.removeProperty("--lg-rim-bright");
+		element.style.removeProperty("--lg-filter");
+		element.removeAttribute("data-rim");
+		element.removeAttribute("data-drawn");
+	}
+	for (const element of document.querySelectorAll(".lg-drawn")) element.remove();
+	if (defs) {
+		(defs.ownerSVGElement ?? defs.parentElement)?.remove();
+		defs = void 0;
+	}
+	encoded.clear();
+	rims.clear();
+	loaded.clear();
+	backdrops.clear();
+	selections.clear();
+	fields.clear();
+	images.clear();
+	scenes.clear();
+	colours.clear();
+	ramps.clear();
+	palette = void 0;
+}
+/** 从实色切回玻璃时，为仍挂载的玻璃元素补画 rim 和背景折射滤镜。 */
 function repaintGlass() {
 	if (matteStyle()) return;
 	for (const element of document.querySelectorAll(".lg-glass")) {
 		if (!element.style.getPropertyValue("--lg-rim")) paintRim(element);
+		const whole = extent(element) ?? element;
+		if (!element.style.getPropertyValue("--lg-filter") && !element.hasAttribute("data-within") && !element.closest("dialog[data-over]") && whole.offsetWidth * whole.offsetHeight <= VAST) {
+			fitBackdropLens(element, GLASS, whole);
+		}
 	}
 }
 const PAINTED = /color$|^fill$|^stroke$|shadow$/;
@@ -8650,4 +8680,4 @@ const Toolbar = /* @__PURE__ */ forwardRef(function Toolbar({ items, className, 
 });
 // src/index.ts
 insertStyles(styles_default);
-export { repaintGlass, Button, Checkbox, Combobox, ContextMenu, Dialog, Glass, Input, Menu, Modal, ModalAction, ModalBody, ModalClose, ModalFooter, ModalHeader, ModalTitle, Progress, RadioGroup, ScrollArea, SearchField, SegmentedControl, Select, Sheet, Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider, SidebarSeparator, SidebarTrigger, Slider, Spinner, Stepper, Switch, TabBar, Toolbar, ToolbarTitle, useSidebar };
+export { clearGlass, repaintGlass, Button, Checkbox, Combobox, ContextMenu, Dialog, Glass, Input, Menu, Modal, ModalAction, ModalBody, ModalClose, ModalFooter, ModalHeader, ModalTitle, Progress, RadioGroup, ScrollArea, SearchField, SegmentedControl, Select, Sheet, Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupAction, SidebarGroupContent, SidebarGroupLabel, SidebarHeader, SidebarInset, SidebarMenu, SidebarMenuAction, SidebarMenuBadge, SidebarMenuButton, SidebarMenuItem, SidebarMenuSub, SidebarMenuSubButton, SidebarMenuSubItem, SidebarProvider, SidebarSeparator, SidebarTrigger, Slider, Spinner, Stepper, Switch, TabBar, Toolbar, ToolbarTitle, useSidebar };

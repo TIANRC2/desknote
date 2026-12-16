@@ -150,16 +150,7 @@ export function loadUiStyle(): UiStyle {
 }
 
 export function applyUiStyle() {
-  const style = loadUiStyle()
-  document.documentElement.dataset.uiStyle = style
-  // 从玻璃切到实色时，清掉已经画好的 rim 内联样式；切回玻璃由 repaintGlass 补回
-  if (style === 'matte') {
-    for (const el of document.querySelectorAll<HTMLElement>('.lg-glass')) {
-      el.style.removeProperty('--lg-rim')
-      el.style.removeProperty('--lg-rim-bright')
-      el.removeAttribute('data-rim')
-    }
-  }
+  document.documentElement.dataset.uiStyle = loadUiStyle()
 }
 
 export function saveUiStyle(value: UiStyle) {
